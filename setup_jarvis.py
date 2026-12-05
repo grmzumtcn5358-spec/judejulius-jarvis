@@ -1119,11 +1119,15 @@ class MainActivity : AppCompatActivity() {
         }
         Toast.makeText(this, "Bildirim erişiminden J.A.R.V.I.S.'i açın", Toast.LENGTH_LONG).show()
         startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-    }
-}
-"""
+        
+files["README.md"] = "J.A.R.V.I.S. Android APK"
 
-files["README.md"] = """# J.A.R.V.I.S. Personal AI System (Android APK)
+for rel_path, content in files.items():
+    full_path = BASE / rel_path
+    full_path.parent.mkdir(parents=True, exist_ok=True)
+    full_path.write_text(content, encoding="utf-8")
+
+print("Jarvis Android project files created successfully.")
 
 Bu proje, görseldeki karanlık fütüristik J.A.R.V.I.S. panelini, **"Jarvis"** deyince ekranın üzerine gelen hareketli Arc Reactor görselini ve WhatsApp bildirimlerini sesli okuma özelliğini içeren tam yetkili Android uygulamasıdır.
 
