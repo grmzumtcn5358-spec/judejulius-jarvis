@@ -18,6 +18,7 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
+      
       - name: Proje dosyalarını oluştur
         run: python3 setup_jarvis.py
 
