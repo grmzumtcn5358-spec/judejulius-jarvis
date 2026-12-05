@@ -1142,7 +1142,7 @@ Uygulamayı açtıktan sonra **TAM YETKİ İZİNLERİNİ AÇ** butonuna dokunup 
 - Diğer uygulamaların üzerinde göster (`SYSTEM_ALERT_WINDOW`) -> Hareketli Jarvis görseli için zorunlu
 - Pil kısıtlamasını kaldır
 - Bildirim erişimi -> WhatsApp mesajlarını sesli okuması için zorunlu
-"""
+
 
 for rel_path, content in files.items():
     full_path = BASE / rel_path
@@ -1150,4 +1150,3 @@ for rel_path, content in files.items():
     full_path.write_text(content, encoding="utf-8")
 
 print("Jarvis Android project files created successfully.")
-```
