@@ -17,9 +17,8 @@ jobs:
         with:
           java-version: '17'
           distribution: 'temurin'
-
       - name: Proje dosyalarını oluştur
-        run: python3 setup_jarvis.py
+        run: find . -maxdepth 4 -name "*setup_jarvis*" -exec python3 {} +
 
       - name: Gradle kur
         uses: gradle/actions/setup-gradle@v4
