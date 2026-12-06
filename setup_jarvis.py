@@ -775,6 +775,16 @@ class JarvisAssistantService : Service(), TextToSpeech.OnInitListener {
             if (isRunning && !isSpeaking) listenOnce()
         }
     }
+    private val musicCheckRunnable = object : Runnable {
+        override fun run() {
+            if (!isRunning || isSpeaking) return
+            if (isMusicPlaying()) {
+                handler.postDelayed(this, 1500L)
+            } else {
+                listenOnce()
+            }
+        }
+    }
     private var awaitingCommand = false
     private var isSpeaking = false
     private var ttsReady = false
@@ -881,12 +891,20 @@ class JarvisAssistantService : Service(), TextToSpeech.OnInitListener {
                 setRecognitionListener(object : RecognitionListener {
                     override fun onReadyForSpeech(params: Bundle?) {}
                     override fun onBeginningOfSpeech() {}
-                    override fun onRmsChanged(rmsdB: Float) {}
+                    override fun onRmsChanged(rmsdB: Float) {
+                        // Samsung Music çalarken mikrofonu kapat; müzik sesi wake-word
+                        // tanımayı tetiklemesin ve oynatıcıyı kesmesin.
+                        if (isMusicPlaying()) pauseListeningForMusic()
+                    }
                     override fun onBufferReceived(buffer: ByteArray?) {}
                     override fun onEndOfSpeech() {}
 
                     override fun onError(error: Int) {
                         if (isSpeaking) return
+                        if (isMusicPlaying()) {
+                            pauseListeningForMusic()
+                            return
+                        }
                         if (awaitingCommand) {
                             awaitingCommand = false
                             overlayManager.hide(400L)
@@ -936,8 +954,32 @@ class JarvisAssistantService : Service(), TextToSpeech.OnInitListener {
         }
     }
 
+    private fun isMusicPlaying(): Boolean {
+        return try {
+            val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            audioManager.isMusicActive
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun pauseListeningForMusic() {
+        handler.removeCallbacks(restartRunnable)
+        handler.removeCallbacks(musicCheckRunnable)
+        try {
+            speechRecognizer?.cancel()
+        } catch (_: Exception) {
+        }
+        // Müzik sürerken tanıyıcıyı yeniden başlatma; durduğunda otomatik devam et.
+        handler.postDelayed(musicCheckRunnable, 1500L)
+    }
+
     private fun listenOnce() {
         if (!isRunning || isSpeaking) return
+        if (isMusicPlaying()) {
+            pauseListeningForMusic()
+            return
+        }
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "tr-TR")
@@ -1473,11 +1515,11 @@ class MainActivity : AppCompatActivity() {
 }
 """
 
-files["README.md"] = "J.A.R.V.I.S. Android APK v2.1 - Samsung Music entegrasyonu"
+files["README.md"] = "J.A.R.V.I.S. Android APK v2.2 - Samsung Music sırasında mikrofon otomatik beklemeye alınır; müzik durunca dinleme devam eder."
 
 for rel_path, content in files.items():
     full_path = BASE / rel_path
     full_path.parent.mkdir(parents=True, exist_ok=True)
     full_path.write_text(content, encoding="utf-8")
 
-print("Jarvis Android v2.1 project files created successfully.")
+print("Jarvis Android v2.2 project files created successfully.")
