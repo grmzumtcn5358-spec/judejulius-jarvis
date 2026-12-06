@@ -46,8 +46,8 @@ android {
         applicationId = "com.jarvis.assistant"
         minSdk = 26
         targetSdk = 34
-        versionCode = 3
-        versionName = "2.1"
+        versionCode = 4
+        versionName = "2.3"
     }
 
     buildTypes {
@@ -768,21 +768,12 @@ class JarvisAssistantService : Service(), TextToSpeech.OnInitListener {
     private lateinit var overlayManager: JarvisOverlayManager
     private var tts: TextToSpeech? = null
     private var speechRecognizer: SpeechRecognizer? = null
+    private var cpuWakeLock: PowerManager.WakeLock? = null
     private val handler = Handler(Looper.getMainLooper())
     // Yalnızca dinlemeyi yeniden başlatma görevini iptal eder; tanıyıcı kurulumunu silmez.
     private val restartRunnable = object : Runnable {
         override fun run() {
             if (isRunning && !isSpeaking) listenOnce()
-        }
-    }
-    private val musicCheckRunnable = object : Runnable {
-        override fun run() {
-            if (!isRunning || isSpeaking) return
-            if (isMusicPlaying()) {
-                handler.postDelayed(this, 1500L)
-            } else {
-                listenOnce()
-            }
         }
     }
     private var awaitingCommand = false
@@ -792,6 +783,15 @@ class JarvisAssistantService : Service(), TextToSpeech.OnInitListener {
     override fun onCreate() {
         super.onCreate()
         isRunning = true
+        // Ekran kapalıyken CPU'nun ses tanımayı askıya almaması için kısmi kilit.
+        // Foreground microphone service ile birlikte kullanılır.
+        try {
+            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+            cpuWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Jarvis:VoiceMonitor").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        } catch (_: Exception) { }
         overlayManager = JarvisOverlayManager(this)
         tts = TextToSpeech(this, this)
         createNotificationChannel()
@@ -892,19 +892,14 @@ class JarvisAssistantService : Service(), TextToSpeech.OnInitListener {
                     override fun onReadyForSpeech(params: Bundle?) {}
                     override fun onBeginningOfSpeech() {}
                     override fun onRmsChanged(rmsdB: Float) {
-                        // Samsung Music çalarken mikrofonu kapat; müzik sesi wake-word
-                        // tanımayı tetiklemesin ve oynatıcıyı kesmesin.
-                        if (isMusicPlaying()) pauseListeningForMusic()
+                        // Müzik çalarken de mikrofon açık kalır; JARVIS uyandırma
+                        // kelimesini ekran kilitliyken de algılamayı sürdürür.
                     }
                     override fun onBufferReceived(buffer: ByteArray?) {}
                     override fun onEndOfSpeech() {}
 
                     override fun onError(error: Int) {
                         if (isSpeaking) return
-                        if (isMusicPlaying()) {
-                            pauseListeningForMusic()
-                            return
-                        }
                         if (awaitingCommand) {
                             awaitingCommand = false
                             overlayManager.hide(400L)
@@ -963,23 +958,8 @@ class JarvisAssistantService : Service(), TextToSpeech.OnInitListener {
         }
     }
 
-    private fun pauseListeningForMusic() {
-        handler.removeCallbacks(restartRunnable)
-        handler.removeCallbacks(musicCheckRunnable)
-        try {
-            speechRecognizer?.cancel()
-        } catch (_: Exception) {
-        }
-        // Müzik sürerken tanıyıcıyı yeniden başlatma; durduğunda otomatik devam et.
-        handler.postDelayed(musicCheckRunnable, 1500L)
-    }
-
     private fun listenOnce() {
         if (!isRunning || isSpeaking) return
-        if (isMusicPlaying()) {
-            pauseListeningForMusic()
-            return
-        }
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "tr-TR")
@@ -1061,6 +1041,18 @@ class JarvisAssistantService : Service(), TextToSpeech.OnInitListener {
             overlayManager.updateStatus(spoken.uppercase(Locale("tr", "TR")))
             executeCommand(spoken)
         }
+    }
+
+    override fun onDestroy() {
+        isRunning = false
+        handler.removeCallbacksAndMessages(null)
+        try { speechRecognizer?.cancel() } catch (_: Exception) { }
+        try { speechRecognizer?.destroy() } catch (_: Exception) { }
+        speechRecognizer = null
+        try { cpuWakeLock?.let { if (it.isHeld) it.release() } } catch (_: Exception) { }
+        cpuWakeLock = null
+        try { tts?.shutdown() } catch (_: Exception) { }
+        super.onDestroy()
     }
 
     private fun executeCommand(cmd: String) {
@@ -1515,11 +1507,11 @@ class MainActivity : AppCompatActivity() {
 }
 """
 
-files["README.md"] = "J.A.R.V.I.S. Android APK v2.2 - Samsung Music sırasında mikrofon otomatik beklemeye alınır; müzik durunca dinleme devam eder."
+files["README.md"] = "J.A.R.V.I.S. Android Project v2.3 - Foreground microphone service; screen-off CPU wake lock; voice recognition remains active during music playback. Android permissions and Samsung battery settings are required."
 
 for rel_path, content in files.items():
     full_path = BASE / rel_path
     full_path.parent.mkdir(parents=True, exist_ok=True)
     full_path.write_text(content, encoding="utf-8")
 
-print("Jarvis Android v2.2 project files created successfully.")
+print("Jarvis Android v2.3 project files created successfully.")
