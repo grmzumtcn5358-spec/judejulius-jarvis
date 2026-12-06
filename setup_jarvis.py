@@ -15,6 +15,7 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
+        maven { url = uri("https://jitpack.io") }
     }
 }
 rootProject.name = "JarvisAssistant"
@@ -46,8 +47,8 @@ android {
         applicationId = "com.jarvis.assistant"
         minSdk = 26
         targetSdk = 34
-        versionCode = 5
-        versionName = "2.4"
+        versionCode = 6
+        versionName = "2.5"
     }
 
     buildTypes {
@@ -69,6 +70,7 @@ dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("com.google.android.material:material:1.12.0")
+    implementation("com.github.k2-fsa:sherpa-onnx:v2.0.1")
 }
 """
 
@@ -732,7 +734,8 @@ class JarvisOverlayManager(private val context: Context) {
 }
 """
 
-files["app/src/main/java/com/jarvis/assistant/JarvisAssistantService.kt"] = """package com.jarvis.assistant
+files["app/src/main/java/com/jarvis/assistant/JarvisAssistantService.kt"] = """
+package com.jarvis.assistant
 
 import android.app.*
 import android.content.Context
@@ -768,23 +771,17 @@ class JarvisAssistantService : Service(), TextToSpeech.OnInitListener {
     private lateinit var overlayManager: JarvisOverlayManager
     private var tts: TextToSpeech? = null
     private var speechRecognizer: SpeechRecognizer? = null
+    private var wakeWordEngine: JarvisWakeWordEngine? = null
     private var cpuWakeLock: PowerManager.WakeLock? = null
     private val handler = Handler(Looper.getMainLooper())
-    // Yalnızca dinlemeyi yeniden başlatma görevini iptal eder; tanıyıcı kurulumunu silmez.
-    private val restartRunnable = object : Runnable {
-        override fun run() {
-            if (isRunning && !isSpeaking) listenOnce()
-        }
-    }
-    private var awaitingCommand = false
-    private var isSpeaking = false
+    @Volatile private var awaitingCommand = false
+    @Volatile private var isSpeaking = false
     private var ttsReady = false
+    private var musicWasPlayingBeforeWake = false
 
     override fun onCreate() {
         super.onCreate()
         isRunning = true
-        // Ekran kapalıyken CPU'nun ses tanımayı askıya almaması için kısmi kilit.
-        // Foreground microphone service ile birlikte kullanılır.
         try {
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
             cpuWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Jarvis:VoiceMonitor").apply {
@@ -797,18 +794,16 @@ class JarvisAssistantService : Service(), TextToSpeech.OnInitListener {
         createNotificationChannel()
         val notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("J.A.R.V.I.S. Aktif")
-            .setContentText("'Jarvis' komutu ve WhatsApp bildirimleri dinleniyor")
+            .setContentText("Çevrimdışı Jarvis uyandırma kelimesi bekleniyor")
             .setSmallIcon(R.drawable.ic_jarvis_logo)
             .setOngoing(true)
             .build()
-
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(1001, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
-        } else {
-            startForeground(1001, notification)
-        }
-        initRecognizer()
-        scheduleRestart(150L)
+        } else startForeground(1001, notification)
+
+        initCommandRecognizer()
+        startWakeWordMonitoring()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -816,12 +811,12 @@ class JarvisAssistantService : Service(), TextToSpeech.OnInitListener {
             ACTION_TEST_OVERLAY -> {
                 vibratePulse()
                 overlayManager.show("J.A.R.V.I.S. SİSTEMİ HAZIR EFENDİM")
-                speak("Sistemler aktif, sizi dinliyorum efendim.", resumeListeningAfter = false)
+                speak("Sistemler aktif, sizi dinliyorum efendim.", resumeListeningAfter = true)
                 overlayManager.hide(3200L)
             }
             ACTION_SPEAK_WHATSAPP -> {
                 val msg = intent.getStringExtra(EXTRA_TEXT) ?: return START_STICKY
-                speak(msg, resumeListeningAfter = isRunning)
+                speak(msg, resumeListeningAfter = true)
             }
         }
         return START_STICKY
@@ -831,22 +826,30 @@ class JarvisAssistantService : Service(), TextToSpeech.OnInitListener {
         if (status == TextToSpeech.SUCCESS) {
             tts?.language = Locale("tr", "TR")
             tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                override fun onStart(utteranceId: String?) {
-                    isSpeaking = true
-                }
-
+                override fun onStart(utteranceId: String?) { isSpeaking = true }
                 override fun onDone(utteranceId: String?) {
-                    isSpeaking = false
-                    if (utteranceId == "RESUME_LISTEN" && isRunning) {
-                        handler.post { listenOnce() }
+                    handler.post {
+                        isSpeaking = false
+                        if (utteranceId == "RESUME_LISTEN" && isRunning) {
+                            if (awaitingCommand) startCommandListening()
+                            else {
+                                resumeMusicAfterReply()
+                                startWakeWordMonitoring()
+                            }
+                        }
                     }
                 }
-
                 @Deprecated("Deprecated in Java")
                 override fun onError(utteranceId: String?) {
-                    isSpeaking = false
-                    if (utteranceId == "RESUME_LISTEN" && isRunning) {
-                        handler.post { listenOnce() }
+                    handler.post {
+                        isSpeaking = false
+                        if (utteranceId == "RESUME_LISTEN" && isRunning) {
+                            if (awaitingCommand) startCommandListening()
+                            else {
+                                resumeMusicAfterReply()
+                                startWakeWordMonitoring()
+                            }
+                        }
                     }
                 }
             })
@@ -856,196 +859,140 @@ class JarvisAssistantService : Service(), TextToSpeech.OnInitListener {
 
     private fun speak(text: String, resumeListeningAfter: Boolean = true) {
         if (!ttsReady) {
-            if (resumeListeningAfter && isRunning) scheduleRestart(300L)
+            if (resumeListeningAfter && isRunning) handler.postDelayed({
+                if (awaitingCommand) startCommandListening() else {
+                    resumeMusicAfterReply()
+                    startWakeWordMonitoring()
+                }
+            }, 1200L)
             return
         }
         isSpeaking = true
-        handler.post {
-            try {
-                speechRecognizer?.cancel()
-            } catch (_: Exception) {
-            }
-        }
+        try { wakeWordEngine?.stop() } catch (_: Exception) { }
+        try { speechRecognizer?.cancel() } catch (_: Exception) { }
         val uid = if (resumeListeningAfter) "RESUME_LISTEN" else "NO_RESUME"
         tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, uid)
     }
 
-    private fun vibratePulse() {
-        try {
-            val v = getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                v.vibrate(VibrationEffect.createOneShot(45L, VibrationEffect.DEFAULT_AMPLITUDE))
-            } else {
-                @Suppress("DEPRECATION")
-                v.vibrate(45L)
-            }
-        } catch (_: Exception) {
+    private fun startWakeWordMonitoring() {
+        if (!isRunning || isSpeaking || awaitingCommand) return
+        if (wakeWordEngine == null) {
+            wakeWordEngine = JarvisWakeWordEngine(
+                this,
+                onWakeWord = { handler.post { onWakeWordDetected() } },
+                onError = { message -> handler.post {
+                    overlayManager.updateStatus("UYANDIRMA MOTORU: $message")
+                    handler.postDelayed({ if (isRunning && !awaitingCommand) startWakeWordMonitoring() }, 2500L)
+                } }
+            )
         }
+        wakeWordEngine?.start()
     }
 
-    private fun initRecognizer() {
-        handler.post {
-            if (!SpeechRecognizer.isRecognitionAvailable(this)) return@post
+    private fun onWakeWordDetected() {
+        if (!isRunning || awaitingCommand) return
+        wakeWordEngine?.stop()
+        awaitingCommand = true
+        musicWasPlayingBeforeWake = isMusicPlaying()
+        if (musicWasPlayingBeforeWake) sendMediaKey(KeyEvent.KEYCODE_MEDIA_PAUSE)
+        vibratePulse()
+        overlayManager.show("SİZİ DİNLİYORUM EFENDİM...")
+        speak("Buyurun efendim.", resumeListeningAfter = true)
+    }
+
+    private fun initCommandRecognizer() {
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) return
+        try {
             speechRecognizer?.destroy()
             speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
                 setRecognitionListener(object : RecognitionListener {
-                    override fun onReadyForSpeech(params: Bundle?) {}
-                    override fun onBeginningOfSpeech() {}
-                    override fun onRmsChanged(rmsdB: Float) {
-                        // Müzik çalarken de mikrofon açık kalır; JARVIS uyandırma
-                        // kelimesini ekran kilitliyken de algılamayı sürdürür.
-                    }
-                    override fun onBufferReceived(buffer: ByteArray?) {}
-                    override fun onEndOfSpeech() {}
-
+                    override fun onReadyForSpeech(params: Bundle?) { overlayManager.updateStatus("KOMUTUNUZU DİNLEİYORUM...") }
+                    override fun onBeginningOfSpeech() { }
+                    override fun onRmsChanged(rmsdB: Float) { }
+                    override fun onBufferReceived(buffer: ByteArray?) { }
+                    override fun onEndOfSpeech() { }
                     override fun onError(error: Int) {
-                        if (isSpeaking) return
+                        if (!isRunning || isSpeaking) return
                         if (awaitingCommand) {
                             awaitingCommand = false
-                            overlayManager.hide(400L)
+                            overlayManager.hide(500L)
+                            speak("Komutunuzu anlayamadım efendim.", resumeListeningAfter = true)
                         }
-                        scheduleRestart(150L)
                     }
-
                     override fun onResults(results: Bundle?) {
-                        if (isSpeaking) return
+                        if (!isRunning || isSpeaking) return
                         val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                         val spoken = matches?.firstOrNull()?.lowercase(Locale("tr", "TR")) ?: ""
-                        handleSpeechResult(spoken)
-                    }
-
-                    override fun onPartialResults(partialResults: Bundle?) {
-                        if (isSpeaking) return
-                        val matches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                        val spoken = matches?.firstOrNull()?.lowercase(Locale("tr", "TR")) ?: ""
-
-                        // Komut beklenirken kısmi sonucu ekranda göster; komutu
-                        // erken çalıştırma, kesin sonuç onResults içinde işlenir.
                         if (awaitingCommand) {
-                            if (spoken.isNotBlank()) {
+                            awaitingCommand = false
+                            if (spoken.isBlank()) speak("Komutunuzu anlayamadım efendim.")
+                            else {
                                 overlayManager.updateStatus(spoken.uppercase(Locale("tr", "TR")))
-                            }
-                            return
-                        }
-
-                        if (containsWakeWord(spoken)) {
-                            val remainder = stripWakeWord(spoken)
-                            if (remainder.isEmpty()) {
-                                awaitingCommand = true
-                                vibratePulse()
-                                overlayManager.show("SİZİ DİNLİYORUM EFENDİM...")
-                                try {
-                                    speechRecognizer?.cancel()
-                                } catch (_: Exception) {
-                                }
-                                speak("Buyurun efendim.", resumeListeningAfter = true)
+                                executeCommand(spoken)
                             }
                         }
                     }
-
-                    override fun onEvent(eventType: Int, params: Bundle?) {}
+                    override fun onPartialResults(partialResults: Bundle?) {
+                        if (!awaitingCommand || isSpeaking) return
+                        val spoken = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
+                        if (spoken.isNotBlank()) overlayManager.updateStatus(spoken.uppercase(Locale("tr", "TR")))
+                    }
+                    override fun onEvent(eventType: Int, params: Bundle?) { }
                 })
             }
-        }
+        } catch (_: Exception) { speechRecognizer = null }
     }
 
-    private fun isMusicPlaying(): Boolean {
-        return try {
-            val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-            audioManager.isMusicActive
-        } catch (_: Exception) {
-            false
+    private fun startCommandListening() {
+        if (!isRunning || !awaitingCommand || isSpeaking) return
+        val recognizer = speechRecognizer ?: run {
+            speak("Ses tanıma servisi kullanılamıyor efendim.", resumeListeningAfter = true)
+            return
         }
-    }
-
-    private fun listenOnce() {
-        if (!isRunning || isSpeaking) return
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "tr-TR")
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-            // Konuşma bittikten sonra daha kısa bekle; bazı tanıma servisleri
-            // bu süreleri dikkate almayabilir.
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 350L)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 250L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 650L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 450L)
         }
+        try { recognizer.startListening(intent) }
+        catch (_: Exception) {
+            awaitingCommand = false
+            speak("Komut dinleme başlatılamadı efendim.", resumeListeningAfter = true)
+        }
+    }
+
+    private fun vibratePulse() {
         try {
-            speechRecognizer?.startListening(intent)
-        } catch (_: Exception) {
-            scheduleRestart(400L)
+            val v = getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) v.vibrate(VibrationEffect.createOneShot(45L, VibrationEffect.DEFAULT_AMPLITUDE))
+            else { @Suppress("DEPRECATION") v.vibrate(45L) }
+        } catch (_: Exception) { }
+    }
+
+    private fun isMusicPlaying(): Boolean = try {
+        (getSystemService(Context.AUDIO_SERVICE) as AudioManager).isMusicActive
+    } catch (_: Exception) { false }
+
+    private fun resumeMusicAfterReply() {
+        if (musicWasPlayingBeforeWake) {
+            musicWasPlayingBeforeWake = false
+            handler.postDelayed({ sendMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY) }, 250L)
         }
-    }
-
-    private fun scheduleRestart(delayMs: Long) {
-        // removeCallbacksAndMessages(null) kullanılmamalı:
-        // initRecognizer() tarafından sıraya alınan tanıyıcı kurulumunu da iptal eder.
-        handler.removeCallbacks(restartRunnable)
-        handler.postDelayed(restartRunnable, delayMs)
-    }
-
-    private fun containsWakeWord(text: String): Boolean {
-        return text.contains("jarvis") ||
-            text.contains("carvis") ||
-            text.contains("yarvis") ||
-            text.contains("jarviz")
-    }
-
-    private fun stripWakeWord(text: String): String {
-        return text
-            .replace("hey jarvis", "")
-            .replace("jarvis", "")
-            .replace("carvis", "")
-            .replace("yarvis", "")
-            .replace("jarviz", "")
-            .trim()
     }
 
     private fun isSelfEcho(text: String): Boolean {
         val clean = text.trim()
-        return clean == "efendim" ||
-            clean == "buyurun" ||
-            clean == "buyurun efendim" ||
-            clean.contains("komut alındı") ||
-            clean.contains("sizi dinliyorum")
-    }
-
-    private fun handleSpeechResult(spoken: String) {
-        if (spoken.isBlank() || isSelfEcho(spoken)) {
-            if (awaitingCommand) {
-                awaitingCommand = false
-                overlayManager.hide(300L)
-            }
-            scheduleRestart(120L)
-            return
-        }
-
-        if (!awaitingCommand) {
-            if (containsWakeWord(spoken)) {
-                val remainder = stripWakeWord(spoken)
-                if (remainder.length > 2) {
-                    vibratePulse()
-                    overlayManager.show(remainder.uppercase(Locale("tr", "TR")))
-                    executeCommand(remainder)
-                } else {
-                    awaitingCommand = true
-                    vibratePulse()
-                    overlayManager.show("SİZİ DİNLİYORUM EFENDİM...")
-                    speak("Buyurun efendim.", resumeListeningAfter = true)
-                }
-            } else {
-                scheduleRestart(100L)
-            }
-        } else {
-            awaitingCommand = false
-            overlayManager.updateStatus(spoken.uppercase(Locale("tr", "TR")))
-            executeCommand(spoken)
-        }
+        return clean == "efendim" || clean == "buyurun" || clean == "buyurun efendim" || clean.contains("komut alındı") || clean.contains("sizi dinliyorum")
     }
 
     override fun onDestroy() {
         isRunning = false
         handler.removeCallbacksAndMessages(null)
+        try { wakeWordEngine?.stop() } catch (_: Exception) { }
+        wakeWordEngine = null
         try { speechRecognizer?.cancel() } catch (_: Exception) { }
         try { speechRecognizer?.destroy() } catch (_: Exception) { }
         speechRecognizer = null
@@ -1061,205 +1008,96 @@ class JarvisAssistantService : Service(), TextToSpeech.OnInitListener {
         when {
             cmd.contains("saat") -> {
                 val time = SimpleDateFormat("HH:mm", Locale("tr", "TR")).format(Date())
-                val reply = "Saat $time efendim."
-                overlayManager.updateStatus(reply.uppercase(Locale("tr", "TR")))
-                speak(reply)
+                speak("Saat $time efendim.")
             }
             cmd.contains("pil") || cmd.contains("şarj") -> {
                 val bm = getSystemService(Context.BATTERY_SERVICE) as BatteryManager
-                val pct = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
-                val reply = "Pil seviyesi yüzde $pct efendim."
-                overlayManager.updateStatus(reply.uppercase(Locale("tr", "TR")))
-                speak(reply)
+                speak("Pil seviyesi yüzde ${bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)} efendim.")
             }
             cmd.contains("depolama") || cmd.contains("hafıza") -> {
                 val stat = StatFs(Environment.getDataDirectory().path)
                 val freeGb = stat.availableBytes / (1024.0 * 1024.0 * 1024.0)
-                val reply = String.format(Locale("tr", "TR"), "%.1f gigabayt boş alan var efendim.", freeGb)
-                overlayManager.updateStatus(reply.uppercase(Locale("tr", "TR")))
-                speak(reply)
+                speak(String.format(Locale("tr", "TR"), "%.1f gigabayt boş alan var efendim.", freeGb))
             }
-            // MÜZİK KOMUTLARI: Samsung Music ve telefondaki yerel ses dosyaları
-            (cmd.contains("samsung music") || cmd.contains("samsung müzik") ||
-                cmd.contains("müzik uygulaması") || cmd.contains("müzik çalar") ||
-                cmd == "müzik aç" || cmd == "müziği aç") -> {
-                openSamsungMusic()
-            }
-            (cmd.contains("sonraki şarkı") || cmd.contains("sonraki müzik") ||
-                cmd.contains("diğer şarkı") || cmd.contains("şarkıyı geç")) -> {
-                sendMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
-                speak("Sonraki şarkıya geçiyorum efendim.")
+            (cmd.contains("samsung music") || cmd.contains("samsung müzik") || cmd.contains("müzik uygulaması") || cmd.contains("müzik çalar") || cmd == "müzik aç" || cmd == "müziği aç") -> openSamsungMusic()
+            (cmd.contains("sonraki şarkı") || cmd.contains("sonraki müzik") || cmd.contains("diğer şarkı") || cmd.contains("şarkıyı geç")) -> {
+                sendMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT); speak("Sonraki şarkıya geçiyorum efendim.")
             }
             (cmd.contains("önceki şarkı") || cmd.contains("önceki müzik")) -> {
-                sendMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
-                speak("Önceki şarkıya dönüyorum efendim.")
+                sendMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS); speak("Önceki şarkıya dönüyorum efendim.")
             }
-            (cmd.contains("müziği durdur") || cmd.contains("müzik durdur") ||
-                cmd.contains("şarkıyı durdur") || cmd.contains("müziği kapat")) -> {
-                sendMediaKey(KeyEvent.KEYCODE_MEDIA_PAUSE)
+            (cmd.contains("müziği durdur") || cmd.contains("müzik durdur") || cmd.contains("şarkıyı durdur") || cmd.contains("müziği kapat")) -> {
+                musicWasPlayingBeforeWake = false
                 speak("Müziği durdurdum efendim.")
             }
-            (cmd.contains("müziği devam") || cmd.contains("müziği sürdür") ||
-                cmd.contains("müziği oynat") || cmd.contains("müzik çal") ||
-                cmd.contains("şarkı çal")) -> {
-                playLocalMusicOrOpenApp()
+            (cmd.contains("müziği devam") || cmd.contains("müziği sürdür") || cmd.contains("müziği oynat") || cmd.contains("müzik çal") || cmd.contains("şarkı çal")) -> {
+                sendMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY); musicWasPlayingBeforeWake = false
+                speak("Müziği başlatıyorum efendim.")
             }
-            (cmd.contains("müzik dosyalar") || cmd.contains("müziklerimi göster") ||
-                cmd.contains("müzik klasörü")) -> {
-                openSamsungMusic()
-            }
-            cmd.contains("whatsapp") -> {
-                speak("WhatsApp açılıyor efendim.")
-                launchPackage("com.whatsapp")
-            }
-            cmd.contains("youtube") -> {
-                speak("YouTube açılıyor efendim.")
-                launchPackage("com.google.android.youtube")
-            }
-            cmd.contains("ayarlar") -> {
-                speak("Ayarlar açılıyor efendim.")
-                startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            }
+            (cmd.contains("müzik dosyalar") || cmd.contains("müziklerimi göster") || cmd.contains("müzik klasörü")) -> openSamsungMusic()
+            cmd.contains("whatsapp") -> { speak("WhatsApp açılıyor efendim."); launchPackage("com.whatsapp") }
+            cmd.contains("youtube") -> { speak("YouTube açılıyor efendim."); launchPackage("com.google.android.youtube") }
+            cmd.contains("ayarlar") -> { speak("Ayarlar açılıyor efendim."); startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
             cmd.contains("wifi") || cmd.contains("internet") -> {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    startActivity(Intent(Settings.Panel.ACTION_WIFI).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                } else {
-                    startActivity(Intent(Settings.ACTION_WIFI_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) startActivity(Intent(Settings.Panel.ACTION_WIFI).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                else startActivity(Intent(Settings.ACTION_WIFI_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 speak("Wi-Fi paneli açıldı efendim.")
             }
             cmd.contains("ses") && (cmd.contains("aç") || cmd.contains("yükselt") || cmd.contains("artır")) -> {
-                audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI)
-                speak("Ses yükseltildi efendim.")
+                audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI); speak("Ses yükseltildi efendim.")
             }
             cmd.contains("ses") && (cmd.contains("kıs") || cmd.contains("azalt")) -> {
-                audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI)
-                speak("Ses kısıldı efendim.")
+                audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI); speak("Ses kısıldı efendim.")
             }
-            cmd.contains("fener") && (cmd.contains("aç") || cmd.contains("yak")) -> {
-                setTorch(true)
-                speak("El feneri açıldı efendim.")
-            }
-            cmd.contains("fener") && cmd.contains("kapat") -> {
-                setTorch(false)
-                speak("El feneri kapatıldı efendim.")
-            }
+            cmd.contains("fener") && (cmd.contains("aç") || cmd.contains("yak")) -> { setTorch(true); speak("El feneri açıldı efendim.") }
+            cmd.contains("fener") && cmd.contains("kapat") -> { setTorch(false); speak("El feneri kapatıldı efendim.") }
             cmd.contains("ekran") && cmd.contains("kilitle") -> {
                 val ok = JarvisAccessibilityService.instance?.lockScreen() == true
-                if (!ok) speak("Ekran kilitleme için erişilebilirlik izni gerekli efendim.")
+                speak(if (ok) "Ekranı kilitliyorum efendim." else "Ekran kilitleme için erişilebilirlik izni gerekli efendim.")
             }
             cmd.contains("ekran görüntüsü") -> {
                 val ok = JarvisAccessibilityService.instance?.takeScreenshot() == true
-                if (ok) speak("Ekran görüntüsü alındı efendim.") else speak("Erişilebilirlik izni gerekli efendim.")
+                speak(if (ok) "Ekran görüntüsü alındı efendim." else "Erişilebilirlik izni gerekli efendim.")
             }
-            cmd.contains("ana ekran") -> {
-                JarvisAccessibilityService.instance?.goHome()
-                speak("Ana ekrana dönüldü efendim.")
-            }
-            cmd.contains("bildirim") -> {
-                JarvisAccessibilityService.instance?.openNotifications()
-            }
-            cmd.contains("kapat") || cmd.contains("gizle") -> {
-                speak("Görüşmek üzere efendim.")
-            }
-            else -> {
-                speak("Komut alındı: $cmd")
-            }
+            cmd.contains("ana ekran") -> { JarvisAccessibilityService.instance?.goHome(); speak("Ana ekrana dönüldü efendim.") }
+            cmd.contains("bildirim") -> { JarvisAccessibilityService.instance?.openNotifications(); speak("Bildirimler açılıyor efendim.") }
+            cmd.contains("kapat") || cmd.contains("gizle") -> speak("Görüşmek üzere efendim.")
+            else -> speak("Komut alındı: $cmd")
         }
         overlayManager.hide(2200L)
     }
 
     private fun openSamsungMusic() {
         val packages = listOf("com.sec.android.app.music", "com.samsung.android.app.music")
-        val launch = packages.firstNotNullOfOrNull { packageName ->
-            packageManager.getLaunchIntentForPackage(packageName)
-        }
+        val launch = packages.firstNotNullOfOrNull { packageName -> packageManager.getLaunchIntentForPackage(packageName) }
         if (launch != null) {
-            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            startActivity(launch)
-            speak("Samsung Music açılıyor efendim.")
-        } else {
-            speak("Samsung Music bulunamadı. Uygulamanın telefonda yüklü olduğundan emin olun efendim.")
-        }
+            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK); startActivity(launch); speak("Samsung Music açılıyor efendim.")
+        } else speak("Samsung Music bulunamadı. Uygulamanın telefonda yüklü olduğundan emin olun efendim.")
     }
 
-    private fun playLocalMusicOrOpenApp() {
-        val permission = if (Build.VERSION.SDK_INT >= 33) {
-            android.Manifest.permission.READ_MEDIA_AUDIO
-        } else {
-            android.Manifest.permission.READ_EXTERNAL_STORAGE
-        }
-        if (checkSelfPermission(permission) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-            speak("Müzik dosyalarına erişebilmem için ses dosyaları iznini vermeniz gerekiyor efendim.")
-            return
-        }
-        try {
-            val collection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
-            val projection = arrayOf(MediaStore.Audio.Media._ID, MediaStore.Audio.Media.TITLE)
-            val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0"
-            val sort = "${MediaStore.Audio.Media.DATE_ADDED} DESC"
-            contentResolver.query(collection, projection, selection, null, sort)?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    val idIndex = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
-                    val titleIndex = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
-                    val id = cursor.getLong(idIndex)
-                    val title = cursor.getString(titleIndex) ?: "Müzik dosyası"
-                    val uri = ContentUris.withAppendedId(collection, id)
-                    val viewIntent = Intent(Intent.ACTION_VIEW).apply {
-                        setDataAndType(uri, "audio/*")
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    }
-                    if (viewIntent.resolveActivity(packageManager) != null) {
-                        speak("$title çalınmak üzere açılıyor efendim.")
-                        startActivity(viewIntent)
-                        return
-                    }
-                }
-            }
-        } catch (_: SecurityException) {
-            speak("Müzik dosyalarına erişim izni verilmemiş efendim.")
-            return
-        } catch (_: Exception) {
-            // Medya sağlayıcısı yanıt vermezse müzik uygulamasını açmayı dene.
-        }
-        openSamsungMusic()
-    }
+    private fun playLocalMusicOrOpenApp() { openSamsungMusic() }
 
     private fun sendMediaKey(keyCode: Int) {
         try {
             val audio = getSystemService(Context.AUDIO_SERVICE) as AudioManager
             audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
             audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
-        } catch (_: Exception) {
-            openSamsungMusic()
-        }
+        } catch (_: Exception) { openSamsungMusic() }
     }
 
     private fun launchPackage(pkg: String) {
-        packageManager.getLaunchIntentForPackage(pkg)?.let {
-            it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            startActivity(it)
-        }
+        packageManager.getLaunchIntentForPackage(pkg)?.let { it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK); startActivity(it) }
     }
 
     private fun setTorch(enabled: Boolean) {
-        try {
-            val cam = getSystemService(Context.CAMERA_SERVICE) as CameraManager
-            val id = cam.cameraIdList.firstOrNull() ?: return
-            cam.setTorchMode(id, enabled)
-        } catch (_: Exception) {
-        }
+        try { val cam = getSystemService(Context.CAMERA_SERVICE) as CameraManager; val id = cam.cameraIdList.firstOrNull() ?: return; cam.setTorchMode(id, enabled) }
+        catch (_: Exception) { }
     }
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "J.A.R.V.I.S. Arka Plan Servisi",
-                NotificationManager.IMPORTANCE_LOW
-            )
-            val nm = getSystemService(NotificationManager::class.java)
-            nm.createNotificationChannel(channel)
+            val channel = NotificationChannel(CHANNEL_ID, "J.A.R.V.I.S. Arka Plan Servisi", NotificationManager.IMPORTANCE_LOW)
+            getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
         }
     }
 
@@ -1501,9 +1339,158 @@ class MainActivity : AppCompatActivity() {
 
 files["README.md"] = "J.A.R.V.I.S. Android Project v2.4 - Foreground microphone service; screen-off CPU wake lock; voice recognition remains active during music playback. Android permissions and Samsung battery settings are required."
 
+
+files["app/src/main/java/com/jarvis/assistant/JarvisWakeWordEngine.kt"] = r"""package com.jarvis.assistant
+
+import android.content.Context
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaRecorder
+import android.util.Log
+import com.k2fsa.sherpa.onnx.FeatureConfig
+import com.k2fsa.sherpa.onnx.KeywordSpotter
+import com.k2fsa.sherpa.onnx.KeywordSpotterConfig
+import com.k2fsa.sherpa.onnx.OnlineModelConfig
+import com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig
+import com.k2fsa.sherpa.onnx.OnlineStream
+import kotlin.concurrent.thread
+
+/** On-device English wake-word detector. Command recognition is deliberately handled separately. */
+class JarvisWakeWordEngine(
+    context: Context,
+    private val onWakeWord: () -> Unit,
+    private val onError: (String) -> Unit
+) {
+    companion object {
+        private const val TAG = "JarvisWakeWord"
+        private const val SAMPLE_RATE = 16000
+        private const val MODEL_DIR = "sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01"
+    }
+
+    private val appContext = context.applicationContext
+    @Volatile private var running = false
+    @Volatile private var audioRecord: AudioRecord? = null
+    private var worker: Thread? = null
+
+    fun start() {
+        if (running) return
+        running = true
+        worker = thread(name = "Jarvis-KWS", start = true) {
+            var spotter: KeywordSpotter? = null
+            var stream: OnlineStream? = null
+            var recorder: AudioRecord? = null
+            try {
+                val modelConfig = OnlineModelConfig(
+                    transducer = OnlineTransducerModelConfig(
+                        encoder = "$MODEL_DIR/encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx",
+                        decoder = "$MODEL_DIR/decoder-epoch-12-avg-2-chunk-16-left-64.onnx",
+                        joiner = "$MODEL_DIR/joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx"
+                    ),
+                    tokens = "$MODEL_DIR/tokens.txt",
+                    modelType = "zipformer2",
+                    numThreads = 2,
+                    provider = "cpu"
+                )
+                val config = KeywordSpotterConfig(
+                    featConfig = FeatureConfig(sampleRate = SAMPLE_RATE, featureDim = 80),
+                    modelConfig = modelConfig,
+                    keywordsFile = "$MODEL_DIR/keywords.txt",
+                    keywordsScore = 1.5f,
+                    keywordsThreshold = 0.25f,
+                    numTrailingBlanks = 2
+                )
+                spotter = KeywordSpotter(assetManager = appContext.assets, config = config)
+                stream = spotter.createStream()
+
+                val minBuffer = AudioRecord.getMinBufferSize(
+                    SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
+                )
+                if (minBuffer <= 0) error("AudioRecord buffer oluşturulamadı: $minBuffer")
+                recorder = AudioRecord(
+                    MediaRecorder.AudioSource.MIC,
+                    SAMPLE_RATE,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    maxOf(minBuffer * 2, SAMPLE_RATE / 2)
+                )
+                if (recorder.state != AudioRecord.STATE_INITIALIZED) error("Mikrofon başlatılamadı")
+                audioRecord = recorder
+                recorder.startRecording()
+
+                val pcm = ShortArray(1600) // 100 ms at 16 kHz
+                while (running) {
+                    val count = recorder.read(pcm, 0, pcm.size)
+                    if (count > 0) {
+                        val samples = FloatArray(count) { pcm[it] / 32768.0f }
+                        stream.acceptWaveform(samples, sampleRate = SAMPLE_RATE)
+                        while (spotter.isReady(stream)) {
+                            spotter.decode(stream)
+                            val detected = spotter.getResult(stream).keyword
+                            if (detected.isNotBlank()) {
+                                Log.i(TAG, "Wake word detected: $detected")
+                                spotter.reset(stream)
+                                running = false
+                                onWakeWord()
+                                break
+                            }
+                        }
+                    } else if (count < 0 && running) {
+                        error("Mikrofon okuma hatası: $count")
+                    }
+                }
+            } catch (t: Throwable) {
+                Log.e(TAG, "Wake-word engine failed", t)
+                if (running) onError(t.message ?: "Uyandırma motoru başlatılamadı")
+            } finally {
+                running = false
+                try { recorder?.let { if (it.recordingState == AudioRecord.RECORDSTATE_RECORDING) it.stop() } } catch (_: Exception) { }
+                try { recorder?.release() } catch (_: Exception) { }
+                audioRecord = null
+                try { stream?.release() } catch (_: Exception) { }
+                try { spotter?.release() } catch (_: Exception) { }
+            }
+        }
+    }
+
+    fun stop() {
+        running = false
+        try {
+            audioRecord?.let {
+                if (it.recordingState == AudioRecord.RECORDSTATE_RECORDING) it.stop()
+            }
+        } catch (_: Exception) { }
+    }
+}
+"""
+
+files["README.md"] = "J.A.R.V.I.S. Android Project v2.5 - Offline sherpa-onnx JARVIS wake-word detection; Turkish command recognition; music pauses for command and resumes after spoken reply."
+
+# Download the official KWS model and keep only files required at runtime.
+import urllib.request, tarfile
+model_archive = "sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2"
+model_url = "https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/" + model_archive
+model_root = BASE / "app/src/main/assets/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01"
+model_root.mkdir(parents=True, exist_ok=True)
+archive_path = BASE / model_archive
+if not (model_root / "encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx").exists():
+    print("Downloading sherpa-onnx KWS model...")
+    urllib.request.urlretrieve(model_url, archive_path)
+    with tarfile.open(archive_path, "r:bz2") as archive:
+        prefix = "sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01/"
+        keep = {"encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx", "decoder-epoch-12-avg-2-chunk-16-left-64.onnx", "joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx", "tokens.txt"}
+        for member in archive.getmembers():
+            if member.name.startswith(prefix):
+                name = member.name[len(prefix):]
+                if name in keep:
+                    source = archive.extractfile(member)
+                    if source:
+                        (model_root / name).write_bytes(source.read())
+    archive_path.unlink(missing_ok=True)
+(model_root / "keywords.txt").write_text("▁JA R VI S @jarvis\n", encoding="utf-8")
+
 for rel_path, content in files.items():
     full_path = BASE / rel_path
     full_path.parent.mkdir(parents=True, exist_ok=True)
     full_path.write_text(content, encoding="utf-8")
 
-print("Jarvis Android v2.4 project files created successfully.")
+print("Jarvis Android v2.5 project files created successfully.")
