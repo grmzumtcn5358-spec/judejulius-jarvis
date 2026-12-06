@@ -46,8 +46,8 @@ android {
         applicationId = "com.jarvis.assistant"
         minSdk = 26
         targetSdk = 34
-        versionCode = 2
-        versionName = "2.0"
+        versionCode = 3
+        versionName = "2.1"
     }
 
     buildTypes {
@@ -92,6 +92,8 @@ files["app/src/main/AndroidManifest.xml"] = """<?xml version="1.0" encoding="utf
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.CALL_PHONE" />
     <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
@@ -738,6 +740,10 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.hardware.camera2.CameraManager
 import android.media.AudioManager
+import android.media.MediaPlayer
+import android.view.KeyEvent
+import android.provider.MediaStore
+import android.content.ContentUris
 import android.os.*
 import android.provider.Settings
 import android.speech.RecognitionListener
@@ -1038,6 +1044,35 @@ class JarvisAssistantService : Service(), TextToSpeech.OnInitListener {
                 overlayManager.updateStatus(reply.uppercase(Locale("tr", "TR")))
                 speak(reply)
             }
+            // MÜZİK KOMUTLARI: Samsung Music ve telefondaki yerel ses dosyaları
+            (cmd.contains("samsung music") || cmd.contains("samsung müzik") ||
+                cmd.contains("müzik uygulaması") || cmd.contains("müzik çalar") ||
+                cmd == "müzik aç" || cmd == "müziği aç") -> {
+                openSamsungMusic()
+            }
+            (cmd.contains("sonraki şarkı") || cmd.contains("sonraki müzik") ||
+                cmd.contains("diğer şarkı") || cmd.contains("şarkıyı geç")) -> {
+                sendMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
+                speak("Sonraki şarkıya geçiyorum efendim.")
+            }
+            (cmd.contains("önceki şarkı") || cmd.contains("önceki müzik")) -> {
+                sendMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+                speak("Önceki şarkıya dönüyorum efendim.")
+            }
+            (cmd.contains("müziği durdur") || cmd.contains("müzik durdur") ||
+                cmd.contains("şarkıyı durdur") || cmd.contains("müziği kapat")) -> {
+                sendMediaKey(KeyEvent.KEYCODE_MEDIA_PAUSE)
+                speak("Müziği durdurdum efendim.")
+            }
+            (cmd.contains("müziği devam") || cmd.contains("müziği sürdür") ||
+                cmd.contains("müziği oynat") || cmd.contains("müzik çal") ||
+                cmd.contains("şarkı çal")) -> {
+                playLocalMusicOrOpenApp()
+            }
+            (cmd.contains("müzik dosyalar") || cmd.contains("müziklerimi göster") ||
+                cmd.contains("müzik klasörü")) -> {
+                openSamsungMusic()
+            }
             cmd.contains("whatsapp") -> {
                 speak("WhatsApp açılıyor efendim.")
                 launchPackage("com.whatsapp")
@@ -1097,6 +1132,72 @@ class JarvisAssistantService : Service(), TextToSpeech.OnInitListener {
             }
         }
         overlayManager.hide(2200L)
+    }
+
+    private fun openSamsungMusic() {
+        val packages = listOf("com.sec.android.app.music", "com.samsung.android.app.music")
+        val launch = packages.firstNotNullOfOrNull { packageName ->
+            packageManager.getLaunchIntentForPackage(packageName)
+        }
+        if (launch != null) {
+            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(launch)
+            speak("Samsung Music açılıyor efendim.")
+        } else {
+            speak("Samsung Music bulunamadı. Uygulamanın telefonda yüklü olduğundan emin olun efendim.")
+        }
+    }
+
+    private fun playLocalMusicOrOpenApp() {
+        val permission = if (Build.VERSION.SDK_INT >= 33) {
+            android.Manifest.permission.READ_MEDIA_AUDIO
+        } else {
+            android.Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+        if (checkSelfPermission(permission) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            speak("Müzik dosyalarına erişebilmem için ses dosyaları iznini vermeniz gerekiyor efendim.")
+            return
+        }
+        try {
+            val collection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+            val projection = arrayOf(MediaStore.Audio.Media._ID, MediaStore.Audio.Media.TITLE)
+            val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0"
+            val sort = "${MediaStore.Audio.Media.DATE_ADDED} DESC"
+            contentResolver.query(collection, projection, selection, null, sort)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idIndex = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
+                    val titleIndex = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
+                    val id = cursor.getLong(idIndex)
+                    val title = cursor.getString(titleIndex) ?: "Müzik dosyası"
+                    val uri = ContentUris.withAppendedId(collection, id)
+                    val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                        setDataAndType(uri, "audio/*")
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    if (viewIntent.resolveActivity(packageManager) != null) {
+                        speak("$title çalınmak üzere açılıyor efendim.")
+                        startActivity(viewIntent)
+                        return
+                    }
+                }
+            }
+        } catch (_: SecurityException) {
+            speak("Müzik dosyalarına erişim izni verilmemiş efendim.")
+            return
+        } catch (_: Exception) {
+            // Medya sağlayıcısı yanıt vermezse müzik uygulamasını açmayı dene.
+        }
+        openSamsungMusic()
+    }
+
+    private fun sendMediaKey(keyCode: Int) {
+        try {
+            val audio = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
+            audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
+        } catch (_: Exception) {
+            openSamsungMusic()
+        }
     }
 
     private fun launchPackage(pkg: String) {
@@ -1322,6 +1423,9 @@ class MainActivity : AppCompatActivity() {
         )
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             perms.add(Manifest.permission.POST_NOTIFICATIONS)
+            perms.add(Manifest.permission.READ_MEDIA_AUDIO)
+        } else {
+            perms.add(Manifest.permission.READ_EXTERNAL_STORAGE)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             perms.add(Manifest.permission.BLUETOOTH_CONNECT)
@@ -1369,11 +1473,11 @@ class MainActivity : AppCompatActivity() {
 }
 """
 
-files["README.md"] = "J.A.R.V.I.S. Android APK v2"
+files["README.md"] = "J.A.R.V.I.S. Android APK v2.1 - Samsung Music entegrasyonu"
 
 for rel_path, content in files.items():
     full_path = BASE / rel_path
     full_path.parent.mkdir(parents=True, exist_ok=True)
     full_path.write_text(content, encoding="utf-8")
 
-print("Jarvis Android v2 project files created successfully.")
+print("Jarvis Android v2.1 project files created successfully.")
