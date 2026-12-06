@@ -17,6 +17,16 @@ jobs:
         with:
           java-version: '17'
           distribution: 'temurin'
+
+      - name: Sabit imza anahtarını (keystore) yükle
+        run: |
+          if [ -z "${{ secrets.DEBUG_KEYSTORE_BASE64 }}" ]; then
+            echo "HATA: GitHub Secrets içinde DEBUG_KEYSTORE_BASE64 tanımlı değil!"
+            exit 1
+          fi
+          mkdir -p ~/.android
+          echo "${{ secrets.DEBUG_KEYSTORE_BASE64 }}" | base64 --decode > ~/.android/debug.keystore
+
       - name: Proje dosyalarını oluştur
         run: python3 setup_jarvis.py
 
