@@ -896,9 +896,19 @@ class JarvisAssistantService : Service(), TextToSpeech.OnInitListener {
                     }
 
                     override fun onPartialResults(partialResults: Bundle?) {
-                        if (isSpeaking || awaitingCommand) return
+                        if (isSpeaking) return
                         val matches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                         val spoken = matches?.firstOrNull()?.lowercase(Locale("tr", "TR")) ?: ""
+
+                        // Komut beklenirken kısmi sonucu ekranda göster; komutu
+                        // erken çalıştırma, kesin sonuç onResults içinde işlenir.
+                        if (awaitingCommand) {
+                            if (spoken.isNotBlank()) {
+                                overlayManager.updateStatus(spoken.uppercase(Locale("tr", "TR")))
+                            }
+                            return
+                        }
+
                         if (containsWakeWord(spoken)) {
                             val remainder = stripWakeWord(spoken)
                             if (remainder.isEmpty()) {
@@ -926,8 +936,11 @@ class JarvisAssistantService : Service(), TextToSpeech.OnInitListener {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "tr-TR")
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 600L)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 400L)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            // Konuşma bittikten sonra daha kısa bekle; bazı tanıma servisleri
+            // bu süreleri dikkate almayabilir.
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 350L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 250L)
         }
         try {
             speechRecognizer?.startListening(intent)
