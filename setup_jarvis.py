@@ -1,4 +1,3 @@
-```python
 from pathlib import Path
 
 BASE = Path(".")
@@ -1844,4 +1843,3 @@ for rel_path, content in files.items():
     full_path.write_text(content, encoding="utf-8")
 
 print("Jarvis Android v2.8 project files created successfully.")
-```
