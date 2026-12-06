@@ -47,8 +47,8 @@ android {
         applicationId = "com.jarvis.assistant"
         minSdk = 26
         targetSdk = 34
-        versionCode = 6
-        versionName = "2.6"
+        versionCode = 7
+        versionName = "2.7"
     }
 
     buildTypes {
@@ -884,8 +884,9 @@ class JarvisAssistantService : Service(), TextToSpeech.OnInitListener {
                 this,
                 onWakeWord = { handler.post { onWakeWordDetected() } },
                 onError = { message -> handler.post {
-                    overlayManager.updateStatus("UYANDIRMA MOTORU: $message")
-                    handler.postDelayed({ if (isRunning && !awaitingCommand) startWakeWordMonitoring() }, 2500L)
+                    overlayManager.show("UYANDIRMA HATASI: $message")
+                    overlayManager.updateStatus("Mikrofon ve model başlatılamadı")
+                    handler.postDelayed({ if (isRunning && !awaitingCommand) startWakeWordMonitoring() }, 5000L)
                 } }
             )
         }
@@ -1377,6 +1378,7 @@ class JarvisWakeWordEngine(
 
     fun start() {
         if (running) return
+        Log.i(TAG, "Starting offline JARVIS keyword spotter")
         running = true
         worker = thread(name = "Jarvis-KWS", start = true) {
             var spotter: KeywordSpotter? = null
@@ -1398,12 +1400,13 @@ class JarvisWakeWordEngine(
                     featConfig = FeatureConfig(sampleRate = SAMPLE_RATE, featureDim = 80),
                     modelConfig = modelConfig,
                     keywordsFile = "$MODEL_DIR/keywords.txt",
-                    keywordsScore = 1.5f,
-                    keywordsThreshold = 0.25f,
+                    keywordsScore = 2.0f,
+                    keywordsThreshold = 0.15f,
                     numTrailingBlanks = 2
                 )
                 spotter = KeywordSpotter(assetManager = appContext.assets, config = config)
                 stream = spotter.createStream()
+                Log.i(TAG, "KeywordSpotter and JARVIS keyword stream initialized")
 
                 val minBuffer = AudioRecord.getMinBufferSize(
                     SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
@@ -1419,6 +1422,10 @@ class JarvisWakeWordEngine(
                 if (recorder.state != AudioRecord.STATE_INITIALIZED) error("Mikrofon başlatılamadı")
                 audioRecord = recorder
                 recorder.startRecording()
+                if (recorder.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+                    error("AudioRecord kayıt durumuna geçemedi")
+                }
+                Log.i(TAG, "Microphone recording started at 16 kHz")
 
                 val pcm = ShortArray(1600) // 100 ms at 16 kHz
                 while (running) {
@@ -1466,7 +1473,7 @@ class JarvisWakeWordEngine(
 }
 """
 
-files["README.md"] = "J.A.R.V.I.S. Android Project v2.6 - Offline sherpa-onnx JARVIS wake-word detection; Turkish command recognition; music pauses for command and resumes after spoken reply."
+files["README.md"] = "J.A.R.V.I.S. Android Project v2.7 - Offline sherpa-onnx JARVIS wake-word detection; Turkish command recognition; music pauses for command and resumes after spoken reply."
 
 # Download the official KWS model and keep only files required at runtime.
 import urllib.request, tarfile
@@ -1489,11 +1496,11 @@ if not (model_root / "encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx").exists
                     if source:
                         (model_root / name).write_bytes(source.read())
     archive_path.unlink(missing_ok=True)
-(model_root / "keywords.txt").write_text("▁JA R VI S @jarvis\n", encoding="utf-8")
+(model_root / "keywords.txt").write_text("▁JA R VI S :2.0 #0.15 @JARVIS\n", encoding="utf-8")
 
 for rel_path, content in files.items():
     full_path = BASE / rel_path
     full_path.parent.mkdir(parents=True, exist_ok=True)
     full_path.write_text(content, encoding="utf-8")
 
-print("Jarvis Android v2.6 project files created successfully.")
+print("Jarvis Android v2.7 project files created successfully.")
