@@ -1,3 +1,4 @@
+```python
 from pathlib import Path
 
 BASE = Path(".")
@@ -47,8 +48,8 @@ android {
         applicationId = "com.jarvis.assistant"
         minSdk = 26
         targetSdk = 34
-        versionCode = 7
-        versionName = "2.7"
+        versionCode = 8
+        versionName = "2.8"
     }
 
     buildTypes {
@@ -88,11 +89,13 @@ files["app/src/main/AndroidManifest.xml"] = """<?xml version="1.0" encoding="utf
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.DISABLE_KEYGUARD" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.CALL_PHONE" />
@@ -131,6 +134,16 @@ files["app/src/main/AndroidManifest.xml"] = """<?xml version="1.0" encoding="utf
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <receiver
+            android:name=".BootReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
 
         <service
             android:name=".JarvisAssistantService"
@@ -443,7 +456,7 @@ files["app/src/main/res/layout/activity_main.xml"] = """<?xml version="1.0" enco
             android:layout_height="52dp"
             android:layout_marginBottom="10dp"
             android:background="@drawable/bg_jarvis_button"
-            android:text="JARVİS DİNLEMEYİ BAŞLAT"
+            android:text="JARVİS DİNLEMEYİ DURDUR"
             android:textColor="#3BEBFF"
             android:textSize="14sp"
             android:textStyle="bold" />
@@ -462,13 +475,47 @@ files["app/src/main/res/layout/activity_main.xml"] = """<?xml version="1.0" enco
             android:id="@+id/btnPermissions"
             android:layout_width="match_parent"
             android:layout_height="48dp"
+            android:layout_marginBottom="10dp"
             android:background="@drawable/bg_jarvis_card"
             android:text="TAM YETKİ İZİNLERİNİ AÇ"
             android:textColor="#7D94AA"
             android:textSize="13sp" />
 
+        <androidx.appcompat.widget.AppCompatButton
+            android:id="@+id/btnAiSettings"
+            android:layout_width="match_parent"
+            android:layout_height="48dp"
+            android:background="@drawable/bg_jarvis_card"
+            android:text="YAPAY ZEKA (GEMİNİ) ANAHTARI"
+            android:textColor="#24B4E0"
+            android:textSize="13sp" />
+
     </LinearLayout>
 </ScrollView>
+"""
+
+files["app/src/main/java/com/jarvis/assistant/BootReceiver.kt"] = """package com.jarvis.assistant
+
+import android.Manifest
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import androidx.core.content.ContextCompat
+
+class BootReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent?) {
+        val action = intent?.action ?: return
+        if (action == Intent.ACTION_BOOT_COMPLETED || action == Intent.ACTION_LOCKED_BOOT_COMPLETED) {
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                try {
+                    ContextCompat.startForegroundService(context, Intent(context, JarvisAssistantService::class.java))
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+}
 """
 
 files["app/src/main/java/com/jarvis/assistant/JarvisAccessibilityService.kt"] = """package com.jarvis.assistant
@@ -582,7 +629,7 @@ class JarvisCoreView(context: Context) : View(context) {
 
     private val statusPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#B5F5FF")
-        textSize = 34f
+        textSize = 32f
         textAlign = Paint.Align.CENTER
         typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
     }
@@ -614,7 +661,7 @@ class JarvisCoreView(context: Context) : View(context) {
         val w = width.toFloat()
         val h = height.toFloat()
         val cx = w / 2f
-        val cy = h / 2f - 40f
+        val cy = h / 2f - 60f
         val baseRadius = min(w, h) * 0.28f
 
         canvas.drawRect(0f, 0f, w, h, bgPaint)
@@ -655,8 +702,30 @@ class JarvisCoreView(context: Context) : View(context) {
             )
         }
 
-        canvas.drawText("J.A.R.V.I.S.", cx, cy + baseRadius + 110f, titlePaint)
-        canvas.drawText(statusText, cx, cy + baseRadius + 175f, statusPaint)
+        canvas.drawText("J.A.R.V.I.S.", cx, cy + baseRadius + 105f, titlePaint)
+        drawMultilineStatus(canvas, statusText, cx, cy + baseRadius + 165f, w * 0.85f)
+    }
+
+    private fun drawMultilineStatus(canvas: Canvas, text: String, cx: Float, startY: Float, maxWidth: Float) {
+        val words = text.split(" ")
+        val lines = mutableListOf<String>()
+        var current = ""
+        for (word in words) {
+            val test = if (current.isEmpty()) word else "$current $word"
+            if (statusPaint.measureText(test) <= maxWidth) {
+                current = test
+            } else {
+                if (current.isNotEmpty()) lines.add(current)
+                current = word
+            }
+        }
+        if (current.isNotEmpty()) lines.add(current)
+
+        var y = startY
+        for (line in lines.take(4)) {
+            canvas.drawText(line, cx, y, statusPaint)
+            y += 42f
+        }
     }
 }
 """
@@ -698,13 +767,18 @@ class JarvisOverlayManager(private val context: Context) {
                 @Suppress("DEPRECATION")
                 WindowManager.LayoutParams.TYPE_PHONE
             }
+            @Suppress("DEPRECATION")
+            val flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON or
+                WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+
             val params = WindowManager.LayoutParams(
                 WindowManager.LayoutParams.MATCH_PARENT,
                 WindowManager.LayoutParams.MATCH_PARENT,
                 type,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                    WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
+                flags,
                 PixelFormat.TRANSLUCENT
             ).apply {
                 gravity = Gravity.CENTER
@@ -724,6 +798,7 @@ class JarvisOverlayManager(private val context: Context) {
     }
 
     fun hide(delayMs: Long = 0L) {
+        handler.removeCallbacksAndMessages(null)
         handler.postDelayed({
             coreView?.let {
                 try {
@@ -737,8 +812,7 @@ class JarvisOverlayManager(private val context: Context) {
 }
 """
 
-files["app/src/main/java/com/jarvis/assistant/JarvisAssistantService.kt"] = """
-package com.jarvis.assistant
+files["app/src/main/java/com/jarvis/assistant/JarvisAssistantService.kt"] = r"""package com.jarvis.assistant
 
 import android.app.*
 import android.content.Context
@@ -746,10 +820,6 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.hardware.camera2.CameraManager
 import android.media.AudioManager
-import android.media.MediaPlayer
-import android.view.KeyEvent
-import android.provider.MediaStore
-import android.content.ContentUris
 import android.os.*
 import android.provider.Settings
 import android.speech.RecognitionListener
@@ -757,9 +827,16 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.view.KeyEvent
 import androidx.core.app.NotificationCompat
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.OutputStreamWriter
+import java.net.HttpURLConnection
+import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.*
+import kotlin.concurrent.thread
 
 class JarvisAssistantService : Service(), TextToSpeech.OnInitListener {
 
@@ -768,6 +845,8 @@ class JarvisAssistantService : Service(), TextToSpeech.OnInitListener {
         const val ACTION_TEST_OVERLAY = "com.jarvis.assistant.TEST_OVERLAY"
         const val ACTION_SPEAK_WHATSAPP = "com.jarvis.assistant.SPEAK_WHATSAPP"
         const val EXTRA_TEXT = "extra_text"
+        const val PREFS_NAME = "jarvis_prefs"
+        const val KEY_GEMINI_API = "gemini_api_key"
         var isRunning = false
     }
 
@@ -776,9 +855,12 @@ class JarvisAssistantService : Service(), TextToSpeech.OnInitListener {
     private var speechRecognizer: SpeechRecognizer? = null
     private var wakeWordEngine: JarvisWakeWordEngine? = null
     private var cpuWakeLock: PowerManager.WakeLock? = null
+    private var screenWakeLock: PowerManager.WakeLock? = null
     private val handler = Handler(Looper.getMainLooper())
+    private val chatHistory = mutableListOf<Pair<String, String>>()
     @Volatile private var awaitingCommand = false
     @Volatile private var isSpeaking = false
+    @Volatile private var hideOverlayAfterSpeech = false
     private var ttsReady = false
     private var musicWasPlayingBeforeWake = false
 
@@ -814,12 +896,11 @@ class JarvisAssistantService : Service(), TextToSpeech.OnInitListener {
             ACTION_TEST_OVERLAY -> {
                 vibratePulse()
                 overlayManager.show("J.A.R.V.I.S. SİSTEMİ HAZIR EFENDİM")
-                speak("Sistemler aktif, sizi dinliyorum efendim.", resumeListeningAfter = true)
-                overlayManager.hide(3200L)
+                speak("Sistemler aktif, sizi dinliyorum efendim.", resumeListeningAfter = true, hideAfter = true)
             }
             ACTION_SPEAK_WHATSAPP -> {
                 val msg = intent.getStringExtra(EXTRA_TEXT) ?: return START_STICKY
-                speak(msg, resumeListeningAfter = true)
+                speak(msg, resumeListeningAfter = true, hideAfter = false)
             }
         }
         return START_STICKY
@@ -833,6 +914,10 @@ class JarvisAssistantService : Service(), TextToSpeech.OnInitListener {
                 override fun onDone(utteranceId: String?) {
                     handler.post {
                         isSpeaking = false
+                        if (hideOverlayAfterSpeech && !awaitingCommand) {
+                            hideOverlayAfterSpeech = false
+                            overlayManager.hide(1100L)
+                        }
                         if (utteranceId == "RESUME_LISTEN" && isRunning) {
                             if (awaitingCommand) startCommandListening()
                             else {
@@ -846,6 +931,10 @@ class JarvisAssistantService : Service(), TextToSpeech.OnInitListener {
                 override fun onError(utteranceId: String?) {
                     handler.post {
                         isSpeaking = false
+                        if (hideOverlayAfterSpeech && !awaitingCommand) {
+                            hideOverlayAfterSpeech = false
+                            overlayManager.hide(1100L)
+                        }
                         if (utteranceId == "RESUME_LISTEN" && isRunning) {
                             if (awaitingCommand) startCommandListening()
                             else {
@@ -860,8 +949,10 @@ class JarvisAssistantService : Service(), TextToSpeech.OnInitListener {
         }
     }
 
-    private fun speak(text: String, resumeListeningAfter: Boolean = true) {
+    private fun speak(text: String, resumeListeningAfter: Boolean = true, hideAfter: Boolean = false) {
+        hideOverlayAfterSpeech = hideAfter
         if (!ttsReady) {
+            if (hideAfter && !awaitingCommand) overlayManager.hide(2000L)
             if (resumeListeningAfter && isRunning) handler.postDelayed({
                 if (awaitingCommand) startCommandListening() else {
                     resumeMusicAfterReply()
@@ -893,15 +984,32 @@ class JarvisAssistantService : Service(), TextToSpeech.OnInitListener {
         wakeWordEngine?.start()
     }
 
+    private fun wakeScreenForLockMode() {
+        try {
+            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+            if (!pm.isInteractive) {
+                @Suppress("DEPRECATION")
+                val wl = pm.newWakeLock(
+                    PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                    "Jarvis:ScreenWake"
+                )
+                wl.setReferenceCounted(false)
+                wl.acquire(12000L)
+                screenWakeLock = wl
+            }
+        } catch (_: Exception) { }
+    }
+
     private fun onWakeWordDetected() {
         if (!isRunning || awaitingCommand) return
         wakeWordEngine?.stop()
         awaitingCommand = true
+        wakeScreenForLockMode()
         musicWasPlayingBeforeWake = isMusicPlaying()
         if (musicWasPlayingBeforeWake) sendMediaKey(KeyEvent.KEYCODE_MEDIA_PAUSE)
         vibratePulse()
         overlayManager.show("SİZİ DİNLİYORUM EFENDİM...")
-        speak("Buyurun efendim.", resumeListeningAfter = true)
+        speak("Buyurun efendim.", resumeListeningAfter = true, hideAfter = false)
     }
 
     private fun initCommandRecognizer() {
@@ -910,7 +1018,7 @@ class JarvisAssistantService : Service(), TextToSpeech.OnInitListener {
             speechRecognizer?.destroy()
             speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
                 setRecognitionListener(object : RecognitionListener {
-                    override fun onReadyForSpeech(params: Bundle?) { overlayManager.updateStatus("KOMUTUNUZU DİNLEİYORUM...") }
+                    override fun onReadyForSpeech(params: Bundle?) { overlayManager.updateStatus("KOMUTUNUZU DİNLİYORUM...") }
                     override fun onBeginningOfSpeech() { }
                     override fun onRmsChanged(rmsdB: Float) { }
                     override fun onBufferReceived(buffer: ByteArray?) { }
@@ -919,8 +1027,7 @@ class JarvisAssistantService : Service(), TextToSpeech.OnInitListener {
                         if (!isRunning || isSpeaking) return
                         if (awaitingCommand) {
                             awaitingCommand = false
-                            overlayManager.hide(500L)
-                            speak("Komutunuzu anlayamadım efendim.", resumeListeningAfter = true)
+                            speak("Komutunuzu anlayamadım efendim.", resumeListeningAfter = true, hideAfter = true)
                         }
                     }
                     override fun onResults(results: Bundle?) {
@@ -929,8 +1036,9 @@ class JarvisAssistantService : Service(), TextToSpeech.OnInitListener {
                         val spoken = matches?.firstOrNull()?.lowercase(Locale("tr", "TR")) ?: ""
                         if (awaitingCommand) {
                             awaitingCommand = false
-                            if (spoken.isBlank()) speak("Komutunuzu anlayamadım efendim.")
-                            else {
+                            if (spoken.isBlank() || isSelfEcho(spoken)) {
+                                speak("Komutunuzu anlayamadım efendim.", resumeListeningAfter = true, hideAfter = true)
+                            } else {
                                 overlayManager.updateStatus(spoken.uppercase(Locale("tr", "TR")))
                                 executeCommand(spoken)
                             }
@@ -950,7 +1058,8 @@ class JarvisAssistantService : Service(), TextToSpeech.OnInitListener {
     private fun startCommandListening() {
         if (!isRunning || !awaitingCommand || isSpeaking) return
         val recognizer = speechRecognizer ?: run {
-            speak("Ses tanıma servisi kullanılamıyor efendim.", resumeListeningAfter = true)
+            awaitingCommand = false
+            speak("Ses tanıma servisi kullanılamıyor efendim.", resumeListeningAfter = true, hideAfter = true)
             return
         }
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
@@ -958,13 +1067,13 @@ class JarvisAssistantService : Service(), TextToSpeech.OnInitListener {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "tr-TR")
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 650L)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 450L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 750L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 500L)
         }
         try { recognizer.startListening(intent) }
         catch (_: Exception) {
             awaitingCommand = false
-            speak("Komut dinleme başlatılamadı efendim.", resumeListeningAfter = true)
+            speak("Komut dinleme başlatılamadı efendim.", resumeListeningAfter = true, hideAfter = true)
         }
     }
 
@@ -992,6 +1101,11 @@ class JarvisAssistantService : Service(), TextToSpeech.OnInitListener {
         return clean == "efendim" || clean == "buyurun" || clean == "buyurun efendim" || clean.contains("komut alındı") || clean.contains("sizi dinliyorum")
     }
 
+    private fun isDeviceLocked(): Boolean {
+        val km = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+        return km.isKeyguardLocked
+    }
+
     override fun onDestroy() {
         isRunning = false
         handler.removeCallbacksAndMessages(null)
@@ -1002,6 +1116,8 @@ class JarvisAssistantService : Service(), TextToSpeech.OnInitListener {
         speechRecognizer = null
         try { cpuWakeLock?.let { if (it.isHeld) it.release() } } catch (_: Exception) { }
         cpuWakeLock = null
+        try { screenWakeLock?.let { if (it.isHeld) it.release() } } catch (_: Exception) { }
+        screenWakeLock = null
         try { tts?.shutdown() } catch (_: Exception) { }
         overlayManager.hide()
         super.onDestroy()
@@ -1010,76 +1126,255 @@ class JarvisAssistantService : Service(), TextToSpeech.OnInitListener {
     private fun executeCommand(cmd: String) {
         val audio = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         when {
+            cmd.contains("dinlemeyi durdur") || cmd.contains("uyku modu") || cmd.contains("kendini kapat") -> {
+                speak("Uyku moduna geçiyorum efendim.", resumeListeningAfter = false, hideAfter = true)
+                handler.postDelayed({ stopSelf() }, 1800L)
+            }
             cmd.contains("saat") -> {
                 val time = SimpleDateFormat("HH:mm", Locale("tr", "TR")).format(Date())
-                speak("Saat $time efendim.")
+                speak("Saat $time efendim.", hideAfter = true)
+            }
+            cmd.contains("tarih") || cmd.contains("bugün ayın kaçı") -> {
+                val date = SimpleDateFormat("dd MMMM yyyy, EEEE", Locale("tr", "TR")).format(Date())
+                speak("Bugün $date efendim.", hideAfter = true)
             }
             cmd.contains("pil") || cmd.contains("şarj") -> {
                 val bm = getSystemService(Context.BATTERY_SERVICE) as BatteryManager
-                speak("Pil seviyesi yüzde ${bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)} efendim.")
+                speak("Pil seviyesi yüzde ${bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)} efendim.", hideAfter = true)
             }
             cmd.contains("depolama") || cmd.contains("hafıza") -> {
                 val stat = StatFs(Environment.getDataDirectory().path)
                 val freeGb = stat.availableBytes / (1024.0 * 1024.0 * 1024.0)
-                speak(String.format(Locale("tr", "TR"), "%.1f gigabayt boş alan var efendim.", freeGb))
+                speak(String.format(Locale("tr", "TR"), "%.1f gigabayt boş alan var efendim.", freeGb), hideAfter = true)
             }
-            (cmd.contains("samsung music") || cmd.contains("samsung müzik") || cmd.contains("müzik uygulaması") || cmd.contains("müzik çalar") || cmd == "müzik aç" || cmd == "müziği aç") -> openSamsungMusic()
+            cmd.contains("wild rift") || cmd.contains("wildrift") || cmd.contains("vadi") || cmd.contains("lol aç") -> {
+                openWildRift()
+            }
+            (cmd.contains("samsung music") || cmd.contains("samsung müzik") || cmd.contains("müzik uygulaması") || cmd.contains("müzik çalar") || cmd == "müzik aç" || cmd == "müziği aç") -> {
+                openSamsungMusic()
+            }
             (cmd.contains("sonraki şarkı") || cmd.contains("sonraki müzik") || cmd.contains("diğer şarkı") || cmd.contains("şarkıyı geç")) -> {
-                sendMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT); speak("Sonraki şarkıya geçiyorum efendim.")
+                sendMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT); speak("Sonraki şarkıya geçiyorum efendim.", hideAfter = true)
             }
             (cmd.contains("önceki şarkı") || cmd.contains("önceki müzik")) -> {
-                sendMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS); speak("Önceki şarkıya dönüyorum efendim.")
+                sendMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS); speak("Önceki şarkıya dönüyorum efendim.", hideAfter = true)
             }
             (cmd.contains("müziği durdur") || cmd.contains("müzik durdur") || cmd.contains("şarkıyı durdur") || cmd.contains("müziği kapat")) -> {
                 musicWasPlayingBeforeWake = false
-                speak("Müziği durdurdum efendim.")
+                speak("Müziği durdurdum efendim.", hideAfter = true)
             }
             (cmd.contains("müziği devam") || cmd.contains("müziği sürdür") || cmd.contains("müziği oynat") || cmd.contains("müzik çal") || cmd.contains("şarkı çal")) -> {
                 sendMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY); musicWasPlayingBeforeWake = false
-                speak("Müziği başlatıyorum efendim.")
+                speak("Müziği başlatıyorum efendim.", hideAfter = true)
             }
             (cmd.contains("müzik dosyalar") || cmd.contains("müziklerimi göster") || cmd.contains("müzik klasörü")) -> openSamsungMusic()
-            cmd.contains("whatsapp") -> { speak("WhatsApp açılıyor efendim."); launchPackage("com.whatsapp") }
-            cmd.contains("youtube") -> { speak("YouTube açılıyor efendim."); launchPackage("com.google.android.youtube") }
-            cmd.contains("ayarlar") -> { speak("Ayarlar açılıyor efendim."); startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+            cmd.contains("whatsapp") -> { launchAppWithLockCheck("com.whatsapp", "WhatsApp") }
+            cmd.contains("youtube") -> { launchAppWithLockCheck("com.google.android.youtube", "YouTube") }
+            cmd.contains("ayarlar") -> {
+                startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                speak("Ayarlar açılıyor efendim.", hideAfter = true)
+            }
             cmd.contains("wifi") || cmd.contains("internet") -> {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) startActivity(Intent(Settings.Panel.ACTION_WIFI).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 else startActivity(Intent(Settings.ACTION_WIFI_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                speak("Wi-Fi paneli açıldı efendim.")
+                speak("Wi-Fi paneli açıldı efendim.", hideAfter = true)
             }
             cmd.contains("ses") && (cmd.contains("aç") || cmd.contains("yükselt") || cmd.contains("artır")) -> {
-                audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI); speak("Ses yükseltildi efendim.")
+                audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI)
+                speak("Ses yükseltildi efendim.", hideAfter = true)
             }
             cmd.contains("ses") && (cmd.contains("kıs") || cmd.contains("azalt")) -> {
-                audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI); speak("Ses kısıldı efendim.")
+                audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI)
+                speak("Ses kısıldı efendim.", hideAfter = true)
             }
-            cmd.contains("fener") && (cmd.contains("aç") || cmd.contains("yak")) -> { setTorch(true); speak("El feneri açıldı efendim.") }
-            cmd.contains("fener") && cmd.contains("kapat") -> { setTorch(false); speak("El feneri kapatıldı efendim.") }
-            cmd.contains("ekran") && cmd.contains("kilitle") -> {
+            cmd.contains("fener") && (cmd.contains("aç") || cmd.contains("yak")) -> { setTorch(true); speak("El feneri açıldı efendim.", hideAfter = true) }
+            cmd.contains("fener") && cmd.contains("kapat") -> { setTorch(false); speak("El feneri kapatıldı efendim.", hideAfter = true) }
+            cmd.contains("kilitle") || (cmd.contains("ekran") && cmd.contains("kapat")) -> {
                 val ok = JarvisAccessibilityService.instance?.lockScreen() == true
-                speak(if (ok) "Ekranı kilitliyorum efendim." else "Ekran kilitleme için erişilebilirlik izni gerekli efendim.")
+                if (ok) {
+                    speak("Ekranı kilitliyorum efendim.", hideAfter = true)
+                } else {
+                    speak("Ekran kilitleme için erişilebilirlik iznini açmalısınız efendim.", hideAfter = true)
+                    try {
+                        startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    } catch (_: Exception) { }
+                }
             }
             cmd.contains("ekran görüntüsü") -> {
                 val ok = JarvisAccessibilityService.instance?.takeScreenshot() == true
-                speak(if (ok) "Ekran görüntüsü alındı efendim." else "Erişilebilirlik izni gerekli efendim.")
+                speak(if (ok) "Ekran görüntüsü alındı efendim." else "Erişilebilirlik izni gerekli efendim.", hideAfter = true)
             }
-            cmd.contains("ana ekran") -> { JarvisAccessibilityService.instance?.goHome(); speak("Ana ekrana dönüldü efendim.") }
-            cmd.contains("bildirim") -> { JarvisAccessibilityService.instance?.openNotifications(); speak("Bildirimler açılıyor efendim.") }
-            cmd.contains("kapat") || cmd.contains("gizle") -> speak("Görüşmek üzere efendim.")
-            else -> speak("Komut alındı: $cmd")
+            cmd.contains("ana ekran") -> { JarvisAccessibilityService.instance?.goHome(); speak("Ana ekrana dönüldü efendim.", hideAfter = true) }
+            cmd.contains("bildirim") -> { JarvisAccessibilityService.instance?.openNotifications(); speak("Bildirimler açılıyor efendim.", hideAfter = true) }
+            cmd.contains("kapat") || cmd.contains("gizle") -> speak("Görüşmek üzere efendim.", hideAfter = true)
+            cmd.endsWith(" aç") || cmd.endsWith(" başlat") -> {
+                val appQuery = cmd.removeSuffix(" aç").removeSuffix(" başlat").trim()
+                if (!launchAppByLabel(appQuery)) askGemini(cmd)
+            }
+            else -> askGemini(cmd)
         }
-        overlayManager.hide(2200L)
+    }
+
+    private fun openWildRift() {
+        val candidates = listOf(
+            "com.riotgames.league.wildrift",
+            "com.riotgames.league.wildrifttw",
+            "com.riotgames.league.wildriftvn"
+        )
+        for (pkg in candidates) {
+            val intent = packageManager.getLaunchIntentForPackage(pkg)
+            if (intent != null) {
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                startActivity(intent)
+                val msg = if (isDeviceLocked()) "Wild Rift hazırlanıyor, ekran kilidini açın efendim." else "Wild Rift açılıyor efendim."
+                speak(msg, hideAfter = true)
+                return
+            }
+        }
+        if (!launchAppByLabel("wild rift") && !launchAppByLabel("wildrift")) {
+            speak("Telefonunuzda Wild Rift oyunu bulunamadı efendim.", hideAfter = true)
+        }
+    }
+
+    private fun launchAppWithLockCheck(pkg: String, appName: String) {
+        val intent = packageManager.getLaunchIntentForPackage(pkg)
+        if (intent != null) {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(intent)
+            val msg = if (isDeviceLocked()) "$appName hazır, görmek için kilidi açın efendim." else "$appName açılıyor efendim."
+            speak(msg, hideAfter = true)
+        } else {
+            speak("$appName bulunamadı efendim.", hideAfter = true)
+        }
+    }
+
+    private fun launchAppByLabel(query: String): Boolean {
+        if (query.isBlank()) return false
+        val q = query.lowercase(Locale("tr", "TR"))
+        return try {
+            val apps = packageManager.getInstalledApplications(0)
+            for (app in apps) {
+                val label = packageManager.getApplicationLabel(app).toString().lowercase(Locale("tr", "TR"))
+                if (label.contains(q) || app.packageName.lowercase(Locale.US).contains(q.replace(" ", ""))) {
+                    val launch = packageManager.getLaunchIntentForPackage(app.packageName)
+                    if (launch != null) {
+                        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        startActivity(launch)
+                        val msg = if (isDeviceLocked()) "$label hazır, görmek için kilidi açın efendim." else "$label açılıyor efendim."
+                        speak(msg, hideAfter = true)
+                        return true
+                    }
+                }
+            }
+            false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun askGemini(userMessage: String) {
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val apiKey = prefs.getString(KEY_GEMINI_API, "")?.trim().orEmpty()
+        if (apiKey.isEmpty()) {
+            val offlineReply = when {
+                userMessage.contains("nasılsın") || userMessage.contains("naber") ->
+                    "Tüm sistemlerim çalışıyor efendim, siz nasılsınız?"
+                userMessage.contains("kimsin") || userMessage.contains("adın ne") ->
+                    "Ben J.A.R.V.I.S., kişisel yapay zeka asistanınızım efendim."
+                userMessage.contains("teşekkür") || userMessage.contains("sağ ol") ->
+                    "Rica ederim efendim, her zaman hazırım."
+                else ->
+                    "Yapay zeka sohbeti için ana ekrandan Gemini API anahtarınızı ekleyin efendim."
+            }
+            overlayManager.updateStatus(offlineReply)
+            speak(offlineReply, hideAfter = true)
+            return
+        }
+
+        overlayManager.updateStatus("DÜŞÜNÜYORUM EFENDİM...")
+        thread(name = "Jarvis-Gemini") {
+            try {
+                val url = URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=$apiKey")
+                val conn = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                    connectTimeout = 10000
+                    readTimeout = 15000
+                    doOutput = true
+                }
+
+                val contents = JSONArray()
+                for ((role, text) in chatHistory.takeLast(8)) {
+                    contents.put(JSONObject().apply {
+                        put("role", role)
+                        put("parts", JSONArray().put(JSONObject().put("text", text)))
+                    })
+                }
+                contents.put(JSONObject().apply {
+                    put("role", "user")
+                    put("parts", JSONArray().put(JSONObject().put("text", userMessage)))
+                })
+
+                val payload = JSONObject().apply {
+                    put("system_instruction", JSONObject().put("parts", JSONArray().put(
+                        JSONObject().put("text", "Sen J.A.R.V.I.S. adında, kullanıcıya 'efendim' diye hitap eden zeki, samimi ve kısa-öz cevaplar veren Türkçe yapay zeka asistanısın. Cevapların sesli okunacağı için 1-3 cümleyle net ve doğal konuş; markdown, yıldız veya madde işareti kullanma.")
+                    )))
+                    put("contents", contents)
+                }
+
+                OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(payload.toString()) }
+
+                val code = conn.responseCode
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                val body = stream.bufferedReader(Charsets.UTF_8).readText()
+                if (code !in 200..299) {
+                    handler.post {
+                        val errMsg = "Yapay zeka bağlantısında sorun oluştu efendim."
+                        overlayManager.updateStatus(errMsg)
+                        speak(errMsg, hideAfter = true)
+                    }
+                    return@thread
+                }
+
+                val json = JSONObject(body)
+                val reply = json.getJSONArray("candidates")
+                    .getJSONObject(0)
+                    .getJSONObject("content")
+                    .getJSONArray("parts")
+                    .getJSONObject(0)
+                    .getString("text")
+                    .replace("*", "")
+                    .trim()
+
+                chatHistory.add("user" to userMessage)
+                chatHistory.add("model" to reply)
+                if (chatHistory.size > 16) {
+                    chatHistory.removeAt(0)
+                    chatHistory.removeAt(0)
+                }
+
+                handler.post {
+                    overlayManager.updateStatus(reply)
+                    speak(reply, hideAfter = true)
+                }
+            } catch (_: Exception) {
+                handler.post {
+                    val errMsg = "İnternet bağlantısı sağlanamadı efendim."
+                    overlayManager.updateStatus(errMsg)
+                    speak(errMsg, hideAfter = true)
+                }
+            }
+        }
     }
 
     private fun openSamsungMusic() {
         val packages = listOf("com.sec.android.app.music", "com.samsung.android.app.music")
         val launch = packages.firstNotNullOfOrNull { packageName -> packageManager.getLaunchIntentForPackage(packageName) }
         if (launch != null) {
-            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK); startActivity(launch); speak("Samsung Music açılıyor efendim.")
-        } else speak("Samsung Music bulunamadı. Uygulamanın telefonda yüklü olduğundan emin olun efendim.")
+            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK); startActivity(launch)
+            speak("Samsung Music açılıyor efendim.", hideAfter = true)
+        } else speak("Samsung Music bulunamadı. Uygulamanın telefonda yüklü olduğundan emin olun efendim.", hideAfter = true)
     }
-
-    private fun playLocalMusicOrOpenApp() { openSamsungMusic() }
 
     private fun sendMediaKey(keyCode: Int) {
         try {
@@ -1087,10 +1382,6 @@ class JarvisAssistantService : Service(), TextToSpeech.OnInitListener {
             audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
             audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
         } catch (_: Exception) { openSamsungMusic() }
-    }
-
-    private fun launchPackage(pkg: String) {
-        packageManager.getLaunchIntentForPackage(pkg)?.let { it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK); startActivity(it) }
     }
 
     private fun setTorch(enabled: Boolean) {
@@ -1160,8 +1451,10 @@ import android.net.Uri
 import android.os.*
 import android.provider.Settings
 import android.widget.Button
+import android.widget.EditText
 import android.widget.TextView
 import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -1178,6 +1471,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvStorageFree: TextView
     private lateinit var tvDeviceModel: TextView
     private lateinit var btnToggleService: Button
+
+    private var userManuallyStopped = false
 
     private val handler = Handler(Looper.getMainLooper())
     private val updateRunnable = object : Runnable {
@@ -1202,14 +1497,17 @@ class MainActivity : AppCompatActivity() {
 
         val btnTestOverlay: Button = findViewById(R.id.btnTestOverlay)
         val btnPermissions: Button = findViewById(R.id.btnPermissions)
+        val btnAiSettings: Button = findViewById(R.id.btnAiSettings)
 
         tvDeviceModel.text = "${Build.MANUFACTURER.uppercase()} ${Build.MODEL.uppercase()}"
 
         btnToggleService.setOnClickListener {
             if (JarvisAssistantService.isRunning) {
+                userManuallyStopped = true
                 stopService(Intent(this, JarvisAssistantService::class.java))
                 btnToggleService.text = "JARVİS DİNLEMEYİ BAŞLAT"
             } else {
+                userManuallyStopped = false
                 startJarvisService()
             }
         }
@@ -1218,10 +1516,12 @@ class MainActivity : AppCompatActivity() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
                 openOverlayPermission()
             } else {
+                userManuallyStopped = false
                 val intent = Intent(this, JarvisAssistantService::class.java).apply {
                     action = JarvisAssistantService.ACTION_TEST_OVERLAY
                 }
                 ContextCompat.startForegroundService(this, intent)
+                btnToggleService.text = "JARVİS DİNLEMEYİ DURDUR"
             }
         }
 
@@ -1229,11 +1529,26 @@ class MainActivity : AppCompatActivity() {
             requestAllPrivilegedPermissions()
         }
 
-        requestRuntimePermissions()
+        btnAiSettings.setOnClickListener {
+            showGeminiKeyDialog()
+        }
+
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            if (!JarvisAssistantService.isRunning) {
+                startJarvisService()
+            }
+        } else {
+            requestRuntimePermissions()
+        }
     }
 
     override fun onResume() {
         super.onResume()
+        if (!userManuallyStopped && !JarvisAssistantService.isRunning &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        ) {
+            startJarvisService()
+        }
         btnToggleService.text = if (JarvisAssistantService.isRunning) {
             "JARVİS DİNLEMEYİ DURDUR"
         } else {
@@ -1247,6 +1562,15 @@ class MainActivity : AppCompatActivity() {
         super.onPause()
     }
 
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 101 && ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            if (!userManuallyStopped && !JarvisAssistantService.isRunning) {
+                startJarvisService()
+            }
+        }
+    }
+
     private fun startJarvisService() {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             requestRuntimePermissions()
@@ -1255,6 +1579,25 @@ class MainActivity : AppCompatActivity() {
         val intent = Intent(this, JarvisAssistantService::class.java)
         ContextCompat.startForegroundService(this, intent)
         btnToggleService.text = "JARVİS DİNLEMEYİ DURDUR"
+    }
+
+    private fun showGeminiKeyDialog() {
+        val prefs = getSharedPreferences(JarvisAssistantService.PREFS_NAME, Context.MODE_PRIVATE)
+        val input = EditText(this).apply {
+            hint = "AIzaSy... Gemini API Anahtarı"
+            setText(prefs.getString(JarvisAssistantService.KEY_GEMINI_API, ""))
+            setPadding(48, 32, 48, 32)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Yapay Zeka (Gemini) Anahtarı")
+            .setMessage("Sesli sohbet için Google AI Studio'dan aldığınız ücretsiz Gemini API anahtarını yapıştırın.")
+            .setView(input)
+            .setPositiveButton("Kaydet") { _, _ ->
+                prefs.edit().putString(JarvisAssistantService.KEY_GEMINI_API, input.text.toString().trim()).apply()
+                Toast.makeText(this, "Gemini API anahtarı kaydedildi", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("İptal", null)
+            .show()
     }
 
     private fun updateDashboard() {
@@ -1340,9 +1683,6 @@ class MainActivity : AppCompatActivity() {
     }
 }
 """
-
-files["README.md"] = "J.A.R.V.I.S. Android Project v2.4 - Foreground microphone service; screen-off CPU wake lock; voice recognition remains active during music playback. Android permissions and Samsung battery settings are required."
-
 
 files["app/src/main/java/com/jarvis/assistant/JarvisWakeWordEngine.kt"] = r"""package com.jarvis.assistant
 
@@ -1473,7 +1813,7 @@ class JarvisWakeWordEngine(
 }
 """
 
-files["README.md"] = "J.A.R.V.I.S. Android Project v2.7 - Offline sherpa-onnx JARVIS wake-word detection; Turkish command recognition; music pauses for command and resumes after spoken reply."
+files["README.md"] = "J.A.R.V.I.S. Android Project v2.8 - Auto-start voice listening, lock-screen wake & overlay, screen lock, Wild Rift launcher, and Gemini AI voice chat."
 
 # Download the official KWS model and keep only files required at runtime.
 import urllib.request, tarfile
@@ -1503,4 +1843,5 @@ for rel_path, content in files.items():
     full_path.parent.mkdir(parents=True, exist_ok=True)
     full_path.write_text(content, encoding="utf-8")
 
-print("Jarvis Android v2.7 project files created successfully.")
+print("Jarvis Android v2.8 project files created successfully.")
+```
