@@ -46,8 +46,8 @@ android {
         applicationId = "com.jarvis.assistant"
         minSdk = 26
         targetSdk = 34
-        versionCode = 4
-        versionName = "2.3"
+        versionCode = 5
+        versionName = "2.4"
     }
 
     buildTypes {
@@ -1052,6 +1052,7 @@ class JarvisAssistantService : Service(), TextToSpeech.OnInitListener {
         try { cpuWakeLock?.let { if (it.isHeld) it.release() } } catch (_: Exception) { }
         cpuWakeLock = null
         try { tts?.shutdown() } catch (_: Exception) { }
+        overlayManager.hide()
         super.onDestroy()
     }
 
@@ -1260,15 +1261,6 @@ class JarvisAssistantService : Service(), TextToSpeech.OnInitListener {
             val nm = getSystemService(NotificationManager::class.java)
             nm.createNotificationChannel(channel)
         }
-    }
-
-    override fun onDestroy() {
-        isRunning = false
-        handler.removeCallbacksAndMessages(null)
-        speechRecognizer?.destroy()
-        tts?.shutdown()
-        overlayManager.hide()
-        super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -1507,11 +1499,11 @@ class MainActivity : AppCompatActivity() {
 }
 """
 
-files["README.md"] = "J.A.R.V.I.S. Android Project v2.3 - Foreground microphone service; screen-off CPU wake lock; voice recognition remains active during music playback. Android permissions and Samsung battery settings are required."
+files["README.md"] = "J.A.R.V.I.S. Android Project v2.4 - Foreground microphone service; screen-off CPU wake lock; voice recognition remains active during music playback. Android permissions and Samsung battery settings are required."
 
 for rel_path, content in files.items():
     full_path = BASE / rel_path
     full_path.parent.mkdir(parents=True, exist_ok=True)
     full_path.write_text(content, encoding="utf-8")
 
-print("Jarvis Android v2.3 project files created successfully.")
+print("Jarvis Android v2.4 project files created successfully.")
