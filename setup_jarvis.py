@@ -1,3 +1,4 @@
+```python
 from pathlib import Path
 
 BASE = Path(".")
@@ -47,8 +48,8 @@ android {
         applicationId = "com.jarvis.assistant"
         minSdk = 26
         targetSdk = 34
-        versionCode = 8
-        versionName = "2.8"
+        versionCode = 9
+        versionName = "2.9"
     }
 
     buildTypes {
@@ -1293,15 +1294,6 @@ class JarvisAssistantService : Service(), TextToSpeech.OnInitListener {
         overlayManager.updateStatus("DÜŞÜNÜYORUM EFENDİM...")
         thread(name = "Jarvis-Gemini") {
             try {
-                val url = URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=$apiKey")
-                val conn = (url.openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-                    connectTimeout = 10000
-                    readTimeout = 15000
-                    doOutput = true
-                }
-
                 val contents = JSONArray()
                 for ((role, text) in chatHistory.takeLast(8)) {
                     contents.put(JSONObject().apply {
@@ -1319,48 +1311,71 @@ class JarvisAssistantService : Service(), TextToSpeech.OnInitListener {
                         JSONObject().put("text", "Sen J.A.R.V.I.S. adında, kullanıcıya 'efendim' diye hitap eden zeki, samimi ve kısa-öz cevaplar veren Türkçe yapay zeka asistanısın. Cevapların sesli okunacağı için 1-3 cümleyle net ve doğal konuş; markdown, yıldız veya madde işareti kullanma.")
                     )))
                     put("contents", contents)
+                }.toString()
+
+                val models = listOf("gemini-3.8-flash", "gemini-flash-latest", "gemini-3.5-flash-lite")
+                var lastCode = 0
+                var lastErr = ""
+                var replyText: String? = null
+
+                for (model in models) {
+                    val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent")
+                    val conn = (url.openConnection() as HttpURLConnection).apply {
+                        requestMethod = "POST"
+                        setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                        setRequestProperty("x-goog-api-key", apiKey)
+                        connectTimeout = 10000
+                        readTimeout = 15000
+                        doOutput = true
+                    }
+                    OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(payload) }
+                    lastCode = conn.responseCode
+                    val stream = if (lastCode in 200..299) conn.inputStream else conn.errorStream
+                    val body = stream?.bufferedReader(Charsets.UTF_8)?.readText().orEmpty()
+                    if (lastCode in 200..299) {
+                        val json = JSONObject(body)
+                        replyText = json.getJSONArray("candidates")
+                            .getJSONObject(0)
+                            .getJSONObject("content")
+                            .getJSONArray("parts")
+                            .getJSONObject(0)
+                            .getString("text")
+                            .replace("*", "")
+                            .trim()
+                        break
+                    } else {
+                        lastErr = try {
+                            JSONObject(body).optJSONObject("error")?.optString("message").orEmpty()
+                        } catch (_: Exception) { "" }
+                        if (lastCode != 404 && lastCode != 503) break
+                    }
                 }
 
-                OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(payload.toString()) }
-
-                val code = conn.responseCode
-                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-                val body = stream.bufferedReader(Charsets.UTF_8).readText()
-                if (code !in 200..299) {
+                if (replyText == null) {
                     handler.post {
-                        val errMsg = "Yapay zeka bağlantısında sorun oluştu efendim."
-                        overlayManager.updateStatus(errMsg)
-                        speak(errMsg, hideAfter = true)
+                        val shortErr = if (lastErr.isNotBlank()) "HATA $lastCode: ${lastErr.take(80)}" else "HATA $lastCode"
+                        overlayManager.updateStatus(shortErr)
+                        speak("Yapay zeka bağlantısında sorun oluştu efendim. Hata kodu $lastCode.", hideAfter = true)
                     }
                     return@thread
                 }
 
-                val json = JSONObject(body)
-                val reply = json.getJSONArray("candidates")
-                    .getJSONObject(0)
-                    .getJSONObject("content")
-                    .getJSONArray("parts")
-                    .getJSONObject(0)
-                    .getString("text")
-                    .replace("*", "")
-                    .trim()
-
                 chatHistory.add("user" to userMessage)
-                chatHistory.add("model" to reply)
+                chatHistory.add("model" to replyText)
                 if (chatHistory.size > 16) {
                     chatHistory.removeAt(0)
                     chatHistory.removeAt(0)
                 }
 
                 handler.post {
-                    overlayManager.updateStatus(reply)
-                    speak(reply, hideAfter = true)
+                    overlayManager.updateStatus(replyText)
+                    speak(replyText, hideAfter = true)
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
                 handler.post {
-                    val errMsg = "İnternet bağlantısı sağlanamadı efendim."
+                    val errMsg = "Bağlantı hatası: ${e.javaClass.simpleName}"
                     overlayManager.updateStatus(errMsg)
-                    speak(errMsg, hideAfter = true)
+                    speak("İnternet bağlantısı sağlanamadı efendim.", hideAfter = true)
                 }
             }
         }
@@ -1812,7 +1827,7 @@ class JarvisWakeWordEngine(
 }
 """
 
-files["README.md"] = "J.A.R.V.I.S. Android Project v2.8 - Auto-start voice listening, lock-screen wake & overlay, screen lock, Wild Rift launcher, and Gemini AI voice chat."
+files["README.md"] = "J.A.R.V.I.S. Android Project v2.9 - Auto-start voice listening, lock-screen wake & overlay, screen lock, Wild Rift launcher, and Gemini AI voice chat."
 
 # Download the official KWS model and keep only files required at runtime.
 import urllib.request, tarfile
@@ -1842,4 +1857,5 @@ for rel_path, content in files.items():
     full_path.parent.mkdir(parents=True, exist_ok=True)
     full_path.write_text(content, encoding="utf-8")
 
-print("Jarvis Android v2.8 project files created successfully.")
+print("Jarvis Android v2.9 project files created successfully.")
+```
