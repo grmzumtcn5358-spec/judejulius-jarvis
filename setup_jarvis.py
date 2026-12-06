@@ -48,7 +48,7 @@ android {
         minSdk = 26
         targetSdk = 34
         versionCode = 6
-        versionName = "2.5"
+        versionName = "2.6"
     }
 
     buildTypes {
@@ -70,7 +70,10 @@ dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("com.google.android.material:material:1.12.0")
-    implementation("com.github.k2-fsa:sherpa-onnx:v2.0.1")
+    implementation("com.github.k2-fsa:sherpa-onnx:v2.0.1") {
+        // The AAR already packages the JVM API classes; exclude the duplicate JAR.
+        exclude(group = "com.github.k2-fsa.sherpa-onnx", module = "sherpa-onnx-jvm")
+    }
 }
 """
 
@@ -1463,7 +1466,7 @@ class JarvisWakeWordEngine(
 }
 """
 
-files["README.md"] = "J.A.R.V.I.S. Android Project v2.5 - Offline sherpa-onnx JARVIS wake-word detection; Turkish command recognition; music pauses for command and resumes after spoken reply."
+files["README.md"] = "J.A.R.V.I.S. Android Project v2.6 - Offline sherpa-onnx JARVIS wake-word detection; Turkish command recognition; music pauses for command and resumes after spoken reply."
 
 # Download the official KWS model and keep only files required at runtime.
 import urllib.request, tarfile
@@ -1493,4 +1496,4 @@ for rel_path, content in files.items():
     full_path.parent.mkdir(parents=True, exist_ok=True)
     full_path.write_text(content, encoding="utf-8")
 
-print("Jarvis Android v2.5 project files created successfully.")
+print("Jarvis Android v2.6 project files created successfully.")
